@@ -144,7 +144,7 @@ export async function runtimePassability(session, starts = []) {
     const events = $gameMap.events().map(e => ({
       id: e.eventId(), x: Math.round(e.x), y: Math.round(e.y), erased: !!e._erased, page: e._pageIndex,
       solid: e.isNormalPriority() && !e.isThrough(), trigger: e._trigger,
-      hasCommands: !!(e.list && e.list() && e.list().length > 1), name: e.event().name,
+      hasCommands: (() => { try { return !e._erased && e._pageIndex >= 0 && e.list().length > 1; } catch (err) { return false; } })(), name: e.event().name,
     }));
     if (__rmmzNav.pixel()) {
       const starts = ${JSON.stringify(starts)};
@@ -391,8 +391,14 @@ export async function runScript(session, steps, { baseDir = "." } = {}) {
         }
       } else if (kind === "interact") {
         // The honest test: get there on foot, face the event, press OK.
-        const id = Number(step.interact);
         await session.eval(NAV, { awaitPromise: false });
+        let id = Number(step.interact);
+        if (!Number.isInteger(id)) {
+          // events may be named instead of numbered (ids are assigned when they are created)
+          const found = JSON.parse(await session.eval(`JSON.stringify($gameMap.events().filter(e => e.event().name === ${JSON.stringify(String(step.interact))}).map(e => e.eventId()))`, { awaitPromise: false }));
+          if (found.length !== 1) throw new RmmzError(found.length ? `${found.length} events on this map are named "${step.interact}"; use the id.` : `There is no event named "${step.interact}" on this map.`);
+          id = found[0];
+        }
         const goals = JSON.parse(await session.eval(`JSON.stringify(__rmmzNav.interactGoals(${id}))`, { awaitPromise: false }));
         if (!goals) throw new RmmzError(`There is no event #${id} on this map.`);
         const state = await session.eval(`(() => { const e = $gameMap.event(${id}); return e._erased ? "erased" : e.findProperPageIndex() < 0 ? "nopage" : "ok"; })()`, { awaitPromise: false });
@@ -470,6 +476,51 @@ export async function runScript(session, steps, { baseDir = "." } = {}) {
   }
   session.context = null;
   return { steps: results, failed, completed: results.length === steps.length };
+}
+
+// ---- whole-map screenshot ---------------------------------------------------------
+
+/**
+ * In-game picture of the entire current map: hides the player and the map name,
+ * scrolls screen by screen and stitches the captures.
+ */
+export async function screenshotWholeMap(session, file) {
+  const { Image, decodePng, writePng } = await import("./png.mjs");
+  const info = JSON.parse(await session.eval(`(() => {
+    const s = SceneManager._scene;
+    try { if (s._mapNameWindow) { s._mapNameWindow.hide(); s._mapNameWindow.close(); } } catch (e) {}
+    // the scene re-shows its touch menu button every frame: stop that for this session
+    try { s.updateMenuButton = function() { if (this._menuButton) this._menuButton.visible = false; }; s.updateMenuButton(); } catch (e) {}
+    $gamePlayer.setTransparent(true);
+    try { $gamePlayer.followers().hide ? $gamePlayer.hideFollowers() : 0; } catch (e) {}
+    return JSON.stringify({ w: $dataMap.width, h: $dataMap.height, tw: $gameMap.tileWidth(), th: $gameMap.tileHeight(), sw: Graphics.width, sh: Graphics.height });
+  })()`, { awaitPromise: false }));
+  const out = new Image(info.w * info.tw, info.h * info.th);
+  const stepX = Math.max(1, Math.floor(info.sw / info.tw));
+  const stepY = Math.max(1, Math.floor(info.sh / info.th));
+  const xs = [];
+  const ys = [];
+  for (let x = 0; x < info.w; x += stepX) xs.push(x);
+  for (let y = 0; y < info.h; y += stepY) ys.push(y);
+  for (const ty of ys) {
+    for (const tx of xs) {
+      const at = JSON.parse(await session.eval(`(() => { $gameMap.setDisplayPos(${tx}, ${ty}); return JSON.stringify([$gameMap.displayX(), $gameMap.displayY()]); })()`, { awaitPromise: false }));
+      await session.waitFrames(4);
+      // a camera plugin may move the view back; pin it again right before the capture
+      await session.eval(`$gameMap.setDisplayPos(${at[0]}, ${at[1]}); true`, { awaitPromise: false });
+      await session.waitFrames(2);
+      const shot = await session.cdp.send("Page.captureScreenshot", { format: "png" });
+      const img = decodePng(Buffer.from(shot.data, "base64"), "screenshot");
+      const now = JSON.parse(await session.eval("JSON.stringify([$gameMap.displayX(), $gameMap.displayY()])", { awaitPromise: false }));
+      // maps smaller than the screen are drawn from the top-left; the capture may also be scaled
+      const scale = img.width / info.sw;
+      const src = scale === 1 ? img : img.scaled(1 / scale);
+      out.blit(src, 0, 0, Math.min(info.sw, out.width - Math.round(now[0] * info.tw)), Math.min(info.sh, out.height - Math.round(now[1] * info.th)), Math.round(now[0] * info.tw), Math.round(now[1] * info.th));
+    }
+  }
+  writePng(file, out);
+  await session.eval("$gamePlayer.setTransparent(false); true", { awaitPromise: false });
+  return { file, width: out.width, height: out.height, screens: xs.length * ys.length };
 }
 
 // ---- text measurement ----------------------------------------------------------

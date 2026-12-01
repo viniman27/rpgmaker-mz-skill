@@ -216,7 +216,8 @@ test("design: objects by coordinate, combined placement errors, and the wall-hol
     assert.deepEqual([maps.getTile(map, 2, 2, 2), maps.getTile(map, 3, 3, 2), maps.getTile(map, 2, 2, 3), maps.getTile(map, 3, 1, 2)], [40, 49, 3, 9]);
     const hole = r.warnings.find(w => /became walkable/.test(w));
     assert.ok(hole, "a walkable lamp on a blocked wall is reported");
-    assert.match(hole, /tileset flag 1 star 9/);
+    assert.match(hole, /Tiles involved: 9\./);
+    assert.match(hole, /"block", which is just as good on a wall cell/);
     flags[9] = 0x10;
     assert.ok(!design.buildBlueprint(p, { ...structuredClone(bp), new: undefined, map: r.mapId }).warnings.some(w => /became walkable/.test(w)));
 
@@ -230,6 +231,134 @@ test("design: objects by coordinate, combined placement errors, and the wall-hol
       assert.match(e.message, /unknown layer "floor"/);
       return true;
     });
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("design: blockers, footprints, light, mood, remembered entry and rebuild by name", async () => {
+  const root = makeProject();
+  try {
+    paintTilesets(root);
+    // make B tiles 49 and 255 fully transparent: 49 is the corner of a 2x2 object, 255 the spare blocker
+    const file = path.join(root, "img/tilesets/Tiles_B.png");
+    const b = decodePng(fs.readFileSync(file));
+    for (const id of [49, 255]) {
+      const sx = ((Math.floor(id / 128) % 2) * 8 + (id % 8)) * 48;
+      const sy = (Math.floor((id % 256) / 8) % 16) * 48;
+      for (let y = 0; y < 48; y++) b.data.fill(0, ((sy + y) * b.width + sx) * 4, ((sy + y) * b.width + sx + 48) * 4);
+    }
+    writePng(file, b);
+    writePng(path.join(root, "img/characters/Hero.png"), new Image(576, 384));
+
+    const bp = {
+      new: { name: "Yard", tileset: 1 }, entry: [1, 12],
+      tiles: { floor: 2816, lshape: { id: 40, w: 2, h: 2 } },
+      legend: { ".": { ground: "floor" } },
+      rows: Array.from({ length: 13 }, () => ".".repeat(17)),
+      objects: [{ tile: "lshape", x: 2, y: 2 }],
+      mood: { tint: [-68, -68, 0, 68], weather: "rain", power: 4 },
+      decor: [
+        { name: "car", x: 8, y: 6, sheet: "Hero", footprint: [3, 2] },
+        { name: "glow", x: 4, y: 9, sheet: "Hero", priority: "above", through: true, blend: "add", opacity: 150 },
+      ],
+    };
+    let p = new Project(root);
+    const r = design.buildBlueprint(p, structuredClone(bp));
+    const map = p.map(r.mapId);
+    assert.equal(maps.getTile(map, 3, 3, 2), 0, "the transparent corner of the 2x2 object is not written");
+    assert.deepEqual([maps.getTile(map, 2, 2, 2), maps.getTile(map, 3, 2, 2), maps.getTile(map, 2, 3, 2)], [40, 41, 48]);
+    assert.equal(r.blocker, 255);
+    const flags = p.table("tileset")[1].flags;
+    assert.equal(flags[255] & 0x1f, 0x0f, "the blocker tile is flagged block");
+    const blocked = [];
+    for (let y = 0; y < 13; y++) for (let x = 0; x < 17; x++) if (maps.getTile(map, x, y, 3) === 255) blocked.push(`${x},${y}`);
+    assert.deepEqual(blocked.sort(), ["7,5", "7,6", "8,5", "8,6", "9,5", "9,6"], "3x2 footprint centred on the event, extending upward");
+    assert.equal(maps.getTile(map, 4, 9, 3), 0, "a through glow is not solid");
+    const glow = map.events.find(e => e && e.name === "glow").pages[0];
+    assert.equal(glow.moveType, 3);
+    assert.deepEqual(glow.moveRoute.list.map(c => [c.code, c.parameters[0]]), [[43, 1], [42, 150], [0, undefined]]);
+    const mood = map.events.find(e => e && e.name === "mood").pages[0];
+    assert.equal(mood.trigger, 4);
+    assert.deepEqual(mood.list.map(c => c.code), [223, 236, 230, 0]);
+    assert.match(map.note, /<rmmz-entry:1,12>/);
+    assert.ok(r.notes.some(n => /tint and weather persist/.test(n)));
+    assert.ok(r.notes.some(n => /fully walkable: 40,41,48/.test(n)), r.notes.join("\n"));
+    p.detectChanges();
+    p.save({ backup: false });
+
+    // the remembered entry makes the check work without --from, and the car is in the way
+    const check = design.reachability(new Project(root), r.mapId);
+    assert.deepEqual(check.starts.map(s => [s.x, s.y]), [[1, 12]]);
+    assert.equal(check.grid[6].slice(7, 10), "#E#");
+    assert.equal(check.grid[5].slice(7, 10), "###");
+
+    // "center" aims the art, "strength" stacks copies, an explicit shadow survives auto-shadows
+    writePng(path.join(root, "img/characters/!$Glow.png"), (() => {
+      const g = new Image(3 * 240, 4 * 240); // art in the top 3/5 of a 5x5-tile frame
+      for (let pt = 0; pt < 3; pt++) g.fill(pt * 240 + 48, 0, 144, 144, [255, 255, 200, 120]);
+      return g;
+    })());
+    p = new Project(root);
+    const lit = design.buildBlueprint(p, {
+      ...structuredClone(bp),
+      legend: { ".": { ground: "floor" }, "s": { ground: "floor", shadow: 9 } },
+      rows: [...bp.rows.slice(0, 12), "s" + ".".repeat(16)],
+      decor: [{ name: "pool", center: [8, 6], sheet: "!$Glow", priority: "above", through: true, blend: "add", strength: 2 }],
+    });
+    // art spans x -1..2, y -4..-1 relative to the event tile, so its centre is 2 tiles above the event
+    assert.deepEqual(lit.decor.filter(d => d.name.startsWith("pool")).map(d => [d.name, d.x, d.y]), [["pool", 8, 9], ["pool_2", 8, 9]]);
+    assert.equal(maps.getTile(p.map(lit.mapId), 0, 12, 4), 9);
+    const { renderMap } = await import("../skills/rpgmaker-mz/scripts/lib/render.mjs");
+    p.detectChanges();
+    p.save({ backup: false });
+    assert.ok(renderMap(new Project(root), lit.mapId, {}).notes.some(n => /2 additive glow sprite/.test(n)));
+
+    // building the same "new" blueprint again rebuilds that map
+    p = new Project(root);
+    const again = design.buildBlueprint(p, structuredClone(bp));
+    assert.equal(again.mapId, r.mapId);
+    assert.equal(again.created, false);
+    assert.equal(p.mapInfos().filter(Boolean).length, 3);
+
+    // too small for the screen
+    const small = design.buildBlueprint(new Project(root), { new: { name: "Closet", tileset: 1 }, legend: { ".": { ground: 2816 } }, rows: ["....", "...."] });
+    assert.ok(small.warnings.some(w => /black bands/.test(w)));
+
+    // flags are per tileset: say who else is affected
+    assert.deepEqual(design.flagImpact(new Project(root), 1, [40, 41, 9999]).find(m => m.mapId === r.mapId).tiles, [40, 41]);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("render: character sheet facts and cropping", async () => {
+  const root = makeProject();
+  try {
+    const { characterInfo } = await import("../skills/rpgmaker-mz/scripts/lib/render.mjs");
+    // one big character, 96x144 frames: row 2 animated, row 4 three different pictures, row 6 static
+    const sheet = new Image(288, 576);
+    const frame = (p, r, x, y, w, h, c) => sheet.fill(p * 96 + x, r * 144 + y, w, h, c);
+    for (let p = 0; p < 3; p++) frame(p, 0, 24, 48 + p, 48, 96 - p, [200, 50, 50, 255]);
+    frame(0, 1, 0, 0, 96, 144, [10, 200, 10, 255]);
+    frame(1, 1, 30, 100, 20, 20, [10, 10, 200, 255]);
+    frame(2, 1, 0, 0, 40, 40, [200, 200, 10, 255]);
+    for (let p = 0; p < 3; p++) frame(p, 2, 24, 96, 48, 48, [90, 90, 90, 255]);
+    writePng(path.join(root, "img/characters/!$Lamp.png"), sheet);
+    const info = characterInfo(new Project(root), "!$Lamp");
+    const row = d => info.rows.find(r => r.direction === d);
+    assert.match(row(2).patterns, /animation/);
+    assert.match(row(4).patterns, /3 different pictures/);
+    assert.match(row(6).patterns, /static/);
+    assert.deepEqual([row(6).left, row(6).top, row(6).right, row(6).bottom], [0, 0, 1, 1], "a 48x48 picture at the bottom centre is exactly the event tile");
+    assert.deepEqual([row(2).top, row(2).bottom], [-1, 1]);
+    assert.equal(info.rows.some(r => r.direction === 8), false, "empty rows are left out");
+
+    const img = new Image(100, 60);
+    img.fill(10, 20, 5, 5, [1, 2, 3, 255]);
+    const c = img.crop(10, 20, 30, 10);
+    assert.deepEqual([c.width, c.height, ...c.data.slice(0, 4)], [30, 10, 1, 2, 3, 255]);
+    assert.deepEqual(img.bounds(0, 0, 100, 60), { x: 10, y: 20, w: 5, h: 5 });
   } finally {
     cleanup(root);
   }

@@ -160,7 +160,7 @@ PASS
 |---|---|
 | `{ "transfer": [mapId, x, y] }` | Move the player. Whatever autorun events the destination has are played out and transcribed, as a player arriving would see them. `"choices"` answers their choices |
 | `{ "set": {...} }` | Set state directly: `switch`, `variable`, `item`, `weapon`, `armor` (id -> amount held), `gold`, `selfSwitch` `[[mapId, eventId, "A", true]]`, `party` `[actorIds]` |
-| `{ "interact": eventId, "choices": [0, 1], "inputs": [5] }` | **The real test.** Walk to the event the way a player would (onto it, next to it, or across a counter), face it, press OK, then play it out: every message is recorded and confirmed, choices are answered from the list in order (the default choice when the list runs out, `"cancel"` to cancel), number inputs from `inputs`. Fails, saying what it tried, when no reachable spot triggers the event |
+| `{ "interact": eventId or "event name", "choices": [0, 1], "inputs": [5] }` | **The real test.** Walk to the event the way a player would (onto it, next to it, or across a counter), face it, press OK, then play it out: every message is recorded and confirmed, choices are answered from the list in order (the default choice when the list runs out, `"cancel"` to cancel), number inputs from `inputs`. Fails, saying what it tried, when no reachable spot triggers the event |
 | `{ "talk": eventId, "choices": [...] }` | Start the event's active page directly, wherever the player is, and play it out. Tests the logic only; it passes even when a player could never reach or trigger the event |
 | `{ "commonEvent": id, "choices": [...] }` | Run a common event the same way |
 | `{ "walk": [x, y] }` | Walk to that tile along a route found with the game's own collision (pixel steps under a pixel-movement plugin). Fails when there is no route. Touch events on the way trigger for real and are played out |
@@ -205,6 +205,14 @@ It reports how many tiles differ from the static view; when that is not zero the
 decides collision differently and this is the view to trust. Reaching a tile next to an
 event does not prove the event can be triggered from there (interaction ranges and
 plugin colliders differ): that is what the `interact` step is for.
+
+## The whole map as the player sees it
+
+`rmmz playtest --map <id> --whole-map out.png` scrolls the running game screen by screen
+and stitches one picture of the entire map with the player, the map-name banner and the
+touch menu button hidden. Unlike `rmmz map render`, it shows screen tint, weather,
+additive glows, pictures and anything a plugin draws: it is the picture to judge a
+finished map by, and the one to show the user.
 
 ## Measuring text: `rmmz text check`
 

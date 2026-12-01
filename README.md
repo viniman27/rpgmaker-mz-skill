@@ -34,7 +34,7 @@ PASS: no errors.
 | | |
 |---|---|
 | `skills/rpgmaker-mz/SKILL.md` | The skill: workflow, the pitfalls that matter, and when to read which reference |
-| `skills/rpgmaker-mz/references/` | Nine focused references: project anatomy, event scripting API, every event command's parameter layout, database codes, maps and tiles, map design, plugin development, playtest, validation codes |
+| `skills/rpgmaker-mz/references/` | Ten focused references: project anatomy, event scripting API, every event command's parameter layout, database codes, maps and tiles, map design, map recipes, plugin development, playtest, validation codes |
 | `skills/rpgmaker-mz/scripts/rmmz.mjs` | The `rmmz` CLI (Node.js, no `npm install`) |
 | `tests/` | Test suite on a synthetic project (no RPG Maker files are bundled) |
 

@@ -165,7 +165,10 @@ In a script: `maps.paintRect(map, z, x0, y0, x1, y1, tileId)` (z is 0-based),
 ## Connecting maps
 
 A doorway is two events, one on each map, each transferring to the tile *in front of*
-the other so the player does not land on the trigger and bounce back:
+the other so the player does not land on the trigger and bounce back. Give the new door
+the same trigger, priority, through flag and notetags as the project's existing working
+doors (`rmmz event show` one of them): under a pixel-movement plugin a player-touch tile
+may never fire, and such projects use action-button doors with a collider note.
 
 ```js
 // on map A at the door tile

@@ -11,8 +11,11 @@ import {
 } from "./maps.mjs";
 import { page, route } from "./builder.mjs";
 import { pngSize } from "./png.mjs";
+import { TilesetArt, characterInfo } from "./render.mjs";
+import { Image } from "./png.mjs";
 
 const LAYERS = { ground: 0, overlay: 1, object: 2, upper: 2, top: 3, object2: 3 };
+const BLEND = { normal: 0, add: 1, additive: 1, multiply: 2, screen: 3 };
 const DECOR_TAG = "<rmmz-decor>";
 
 const isWallTile = id => id >= TILE.A3; // A3 and A4: building walls, wall tops and wall faces
@@ -21,10 +24,11 @@ const isWallTile = id => id >= TILE.A3; // A3 and A4: building walls, wall tops 
  * Editor-style automatic shadows: a non-wall ground tile gets a shadow on its left
  * half when the tiles to its left and upper-left are both walls.
  */
-export function autoShadows(map) {
+export function autoShadows(map, keep = null) {
   let n = 0;
   for (let y = 0; y < map.height; y++) {
     for (let x = 0; x < map.width; x++) {
+      if (keep && keep.has(`${x},${y}`)) continue; // set explicitly by the blueprint
       const self = getTile(map, x, y, 0);
       const left = x > 0 ? getTile(map, x - 1, y, 0) : 0;
       const upLeft = x > 0 && y > 0 ? getTile(map, x - 1, y - 1, 0) : 0;
@@ -101,10 +105,17 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
   let created = false;
   if (mapId === undefined) {
     if (!bp.new) throw new RmmzError("Blueprint needs \"map\": <existing id> or \"new\": { name, tileset }.");
-    mapId = createMap(project, { name: bp.new.name, parentId: bp.new.parent || 0, tilesetId: bp.new.tileset || 1, displayName: bp.new.displayName || "", width, height });
-    created = true;
+    // Re-running a blueprint with "new" rebuilds the map it created instead of adding another.
+    const existing = bp.new.name ? project.mapInfos().find(i => i && i.name === bp.new.name) : null;
+    if (existing && project.mapIds().includes(existing.id)) mapId = existing.id;
+    else {
+      mapId = createMap(project, { name: bp.new.name, parentId: bp.new.parent || 0, tilesetId: bp.new.tileset || 1, displayName: bp.new.displayName || "", width, height });
+      created = true;
+    }
   }
   const map = project.map(mapId);
+  if (!created && bp.new && bp.new.tileset && bp.tileset === undefined) map.tilesetId = bp.new.tileset;
+  if (bp.new && bp.new.displayName !== undefined) map.displayName = bp.new.displayName;
   if (bp.tileset) {
     if (!project.exists("tileset", bp.tileset)) throw new RmmzError(`Tileset #${bp.tileset} does not exist.`);
     map.tilesetId = bp.tileset;
@@ -115,6 +126,27 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
   map.data = fresh.data;
 
   const warnings = [];
+  // Fully transparent sheet tiles: skipped inside multi-tile objects (so they do not
+  // sit on top of something and change its passability) and usable as invisible blockers.
+  const art = tileset ? new TilesetArt(project, tileset) : null;
+  const blankCache = new Map();
+  const isBlank = id => {
+    if (!art || !id || id >= TILE.A5) return false;
+    if (blankCache.has(id)) return blankCache.get(id);
+    let blank = false;
+    try {
+      const img = art.image(5 + Math.floor(id / 256));
+      if (img) {
+        const s = art.size;
+        blank = img.isEmpty(((Math.floor(id / 128) % 2) * 8 + (id % 8)) * s, (Math.floor((id % 256) / 8) % 16) * s, s, s);
+      }
+    } catch {
+      blank = false;
+    }
+    blankCache.set(id, blank);
+    return blank;
+  };
+  void Image;
   const check = (t, layer, where) => {
     if (layer <= 1 && t.id && t.id < TILE.A5) warnings.push(`${where}: tile ${t.id} is a B-E tile on a ground layer; it will be hidden under nothing but cannot hold autotile borders. Use "object" for B-E tiles.`);
     if (layer >= 2 && t.id >= TILE.A5) warnings.push(`${where}: tile ${t.id} is an A tile on an upper layer; the editor only puts A tiles on the ground layers.`);
@@ -124,6 +156,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     }
   };
   const seenWarn = new Set();
+  const explicitShadow = new Set();
   const stamped = new Map(); // "x,y,z" -> symbol that put a multi-tile object there
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
@@ -138,6 +171,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
         }
         if (key === "shadow") {
           setTile(map, x, y, 4, Number(value));
+          explicitShadow.add(`${x},${y}`);
           continue;
         }
         if (!(key in LAYERS)) throw new RmmzError(`Legend entry ${JSON.stringify(sym)}: unknown layer "${key}". Use ground, overlay, object, top, region.`);
@@ -157,6 +191,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
           for (let dx = 0; dx < t.w; dx++) {
             if (!inBounds(map, x + dx, y + dy)) throw new RmmzError(`Object from ${JSON.stringify(sym)} at (${x},${y}) is ${t.w}x${t.h} and runs off the map.`);
             const id = isAutotile(t.id) ? makeAutotileId(autotileKind(t.id), 0) : t.id + dx + dy * 8;
+            if ((dx || dy) && isBlank(id)) continue;
             const key2 = `${x + dx},${y + dy},${z}`;
             if ((dx || dy) && stamped.has(key2)) throw new RmmzError(`Objects from ${JSON.stringify(stamped.get(key2))} and ${JSON.stringify(sym)} overlap at (${x + dx},${y + dy}) on the same layer.`);
             if (dx || dy) stamped.set(key2, sym);
@@ -196,6 +231,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
       for (let dx = 0; dx < t.w; dx++) {
         const cx = o.x + dx;
         const cy = o.y + dy;
+        if ((dx || dy) && !isAutotile(t.id) && isBlank(t.id + dx + dy * 8)) continue;
         const key = `${cx},${cy},${z}`;
         const there = occupied.get(key) || (getTile(map, cx, cy, z) ? "a legend tile" : null);
         if (there && z >= 2) {
@@ -218,7 +254,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
       for (let x = 0; x < width; x++) {
         const ground = getTile(map, x, y, 0);
         if (!ground || ((f[ground] | 0) & 0x0f) !== 0x0f) continue;
-        for (const z of [3, 2]) {
+        for (const z of [3, 2, 1]) {
           const id = getTile(map, x, y, z);
           if (!id || (f[id] | 0) & 0x10) continue;
           if (((f[id] | 0) & 0x0f) === 0) holes.push({ x, y, id });
@@ -228,7 +264,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     }
     if (holes.length) {
       const ids = [...new Set(holes.map(h => h.id))].sort((a, b) => a - b);
-      warnings.push(`${holes.length} blocked cell(s) became walkable because a walkable object tile sits on top (e.g. at ${holes.slice(0, 4).map(h => `(${h.x},${h.y})`).join(", ")}). Wall-mounted things should be "star": rmmz tileset flag ${tileset.id} star ${ids.join(",")}`);
+      warnings.push(`${holes.length} blocked cell(s) became walkable because a walkable object tile sits on top (e.g. at ${holes.slice(0, 4).map(h => `(${h.x},${h.y})`).join(", ")}). Tiles involved: ${ids.join(",")}. Flag the ones that are only ever wall-mounted "star" (rmmz tileset flag ${tileset.id} star <ids>), and anything that also stands on floors (furniture, machines, facade pieces) "block", which is just as good on a wall cell.`);
     }
   }
 
@@ -238,7 +274,32 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     }
   }
   for (let z = 0; z < 4; z++) reshapeAutotiles(map, z);
-  const shadows = bp.shadows === false ? 0 : autoShadows(map);
+  const shadows = bp.shadows === false ? 0 : autoShadows(map, explicitShadow);
+
+  const notes = [];
+  let blockerUsed = null;
+  const blockerTile = () => {
+    if (blockerUsed) return blockerUsed;
+    if (!art) return null;
+    // the last fully transparent tile of the last B-E sheet: the least likely to be part of an object
+    for (let slot = 8; slot >= 5 && !blockerUsed; slot--) {
+      if (!tileset.tilesetNames[slot]) continue;
+      const base = (slot - 5) * 256;
+      for (let id = base + 255; id > base; id--) {
+        if (isBlank(id)) {
+          blockerUsed = id;
+          break;
+        }
+      }
+    }
+    if (blockerUsed && ((tileset.flags[blockerUsed] | 0) & 0x1f) !== 0x0f) {
+      tileset.flags[blockerUsed] = ((tileset.flags[blockerUsed] | 0) & ~0x10) | 0x0f;
+      project.markDirty("Tilesets");
+      notes.push(`Tile ${blockerUsed} (fully transparent) is now flagged block on tileset #${tileset.id} and is used as the invisible blocker under solid decoration.`);
+    }
+    return blockerUsed;
+  };
+  // drop blockers left by a previous build (tiles were wiped above; this is for clarity)
 
   // decoration events
   let removed = 0;
@@ -250,7 +311,30 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
   }
   while (map.events.length > 1 && map.events[map.events.length - 1] === null) map.events.pop();
   const decor = [];
-  for (const d of bp.decor || []) {
+  const sheetInfo = new Map();
+  const expanded = [];
+  for (const raw of bp.decor || []) {
+    const d = { ...raw };
+    // "center": [x, y] places the event so that the drawn art is centred on that cell
+    if (Array.isArray(d.center) && d.sheet) {
+      try {
+        if (!sheetInfo.has(d.sheet)) sheetInfo.set(d.sheet, characterInfo(project, d.sheet));
+        const dir = { down: 2, left: 4, right: 6, up: 8 }[d.direction] ?? d.direction ?? 2;
+        const row = sheetInfo.get(d.sheet).rows.find(r => r.index === (d.index ?? 0) && r.direction === dir);
+        if (row) {
+          d.x = Math.round(d.center[0] + 0.5 - (row.left + row.right) / 2);
+          d.y = Math.round(d.center[1] + 0.5 - (row.top + row.bottom) / 2);
+        } else warnings.push(`decor "${d.name || d.sheet}": that row of the sheet is empty, "center" ignored.`);
+      } catch (e) {
+        warnings.push(`decor "${d.name || d.sheet}": ${e.message}`);
+      }
+      if (d.x === undefined) [d.x, d.y] = d.center;
+    }
+    // "strength": n stacks n copies; one soft glow sprite is often too faint to read as light
+    const copies = Math.max(1, Math.min(4, Number(d.strength) || 1));
+    for (let k = 0; k < copies; k++) expanded.push(k ? { ...d, name: `${d.name || d.sheet}_${k + 1}` } : d);
+  }
+  for (const d of expanded) {
     if (!Number.isInteger(d.x) || !Number.isInteger(d.y) || !inBounds(map, d.x, d.y)) throw new RmmzError(`decor "${d.name || d.sheet}": position (${d.x},${d.y}) is outside the ${width}x${height} map.`);
     if (!d.sheet && !d.tile) throw new RmmzError(`decor at (${d.x},${d.y}) needs "sheet" (a file in img/characters) or "tile" (a tile id).`);
     if (d.sheet && !fs.existsSync(project.path("img", "characters", d.sheet + ".png"))) warnings.push(`decor "${d.name || d.sheet}": img/characters/${d.sheet}.png does not exist.`);
@@ -262,11 +346,72 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
         priority: d.priority ?? "same", through: !!d.through, stepAnime: !!d.stepAnime, walkAnime: false,
         directionFix: d.directionFix ?? true,
         ...(d.moveRoute ? { moveType: "custom", moveRoute: route(d.moveRoute, { repeat: true }) } : {}),
+        // Blend mode and opacity are character state, not page data: set once by a route.
+        ...(!d.moveRoute && (d.blend !== undefined || d.opacity !== undefined)
+          ? { moveType: "custom", moveRoute: route([
+              ...(d.blend !== undefined ? [{ code: 43, parameters: [BLEND[d.blend] ?? Number(d.blend) ?? 0] }] : []),
+              ...(d.opacity !== undefined ? [{ code: 42, parameters: [Number(d.opacity)] }] : []),
+            ], { repeat: false, wait: false }) }
+          : {}),
       })],
     };
     decor.push({ id: addEvent(map, ev), name: ev.name, x: d.x, y: d.y });
+    // A solid object should block. Events alone do not guarantee it: pixel-movement
+    // plugins give them a collider smaller than the tile, and big objects cover several
+    // tiles. An invisible blocked tile under the footprint works everywhere.
+    const solid = d.block ?? ((d.priority ?? "same") === "same" && !d.through);
+    if (solid && tileset) {
+      const [fw, fh] = d.footprint || [1, 1];
+      for (let fy = 0; fy < fh; fy++) {
+        for (let fx = 0; fx < fw; fx++) {
+          const cx = d.x - Math.floor((fw - 1) / 2) + fx;
+          const cy = d.y - fy;
+          if (!inBounds(map, cx, cy) || passableMask(map, tileset.flags, cx, cy) === 0) continue;
+          const blocker = blockerTile();
+          if (!blocker) {
+            if (!warnings.some(w => /no fully transparent tile/.test(w))) warnings.push(`Solid decoration cannot be backed by a blocker: tileset #${tileset.id} has no fully transparent tile in its B-E sheets. Block the cells with a blocked tile yourself.`);
+            continue;
+          }
+          const z = !getTile(map, cx, cy, 3) ? 3 : !getTile(map, cx, cy, 2) ? 2 : -1;
+          if (z < 0) warnings.push(`decor "${ev.name}": cell (${cx},${cy}) has both object layers in use and stays walkable; move an object or mark one of them block.`);
+          else setTile(map, cx, cy, z, blocker);
+        }
+      }
+    }
   }
-  return { mapId, created, width, height, shadows, decor, decorRemoved: removed, warnings };
+  if (bp.mood) {
+    const m = bp.mood;
+    const list = [];
+    if (m.tint) list.push({ code: 223, indent: 0, parameters: [m.tint, 1, false] });
+    if (m.weather) list.push({ code: 236, indent: 0, parameters: [m.weather, m.power ?? 5, 1, false] });
+    list.push({ code: 230, indent: 0, parameters: [120] }, { code: 0, indent: 0, parameters: [] });
+    const ev = { id: 0, name: "mood", note: DECOR_TAG, x: 0, y: 0, pages: [page({ trigger: "parallel", priority: "below", through: true, list })] };
+    decor.push({ id: addEvent(map, ev), name: "mood", x: 0, y: 0 });
+    notes.push("mood: screen tint and weather persist when the player leaves. Every transfer out of this map should reset them (b.tint([0,0,0,0], 1, false).weather(\"none\", 0, 1)), unless the destination sets its own.");
+  }
+  // remember where the player arrives, for `rmmz map check`
+  map.note = String(map.note || "").replace(/\s*<rmmz-entry:[^>]*>/g, "");
+  if (Array.isArray(bp.entry)) map.note = (map.note ? map.note + " " : "") + `<rmmz-entry:${bp.entry[0]},${bp.entry[1]}>`;
+
+  if (tileset) {
+    const f = tileset.flags;
+    const loose = new Set();
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        for (const z of [2, 3]) {
+          const id = getTile(map, x, y, z);
+          if (id && !isBlank(id) && ((f[id] | 0) & 0x1f) === 0 && passableMask(map, f, x, y) !== 0) loose.add(id);
+        }
+      }
+    }
+    if (loose.size) notes.push(`${loose.size} object tile(s) on floor cells are fully walkable: ${[...loose].sort((a, b) => a - b).join(",")}. Fine for rugs, decals and small litter; furniture and machines should be blocked: rmmz tileset flag ${tileset.id} block <ids>.`);
+    const sys = project.system;
+    const size = sys.tileSize || 48;
+    const sw = Math.ceil(((sys.advanced && sys.advanced.screenWidth) || 816) / size);
+    const sh = Math.ceil(((sys.advanced && sys.advanced.screenHeight) || 624) / size);
+    if (width < sw || height < sh) warnings.push(`The map is ${width}x${height} but the screen shows ${sw}x${sh} tiles: the game draws a smaller map in the top-left corner with black bands. Pad the plan with ceiling/void rows and columns to at least ${sw}x${sh} so the room sits centred.`);
+  }
+  return { mapId, created, width, height, shadows, decor, decorRemoved: removed, warnings, notes, blocker: blockerUsed };
 }
 
 /** Copy a rectangle of tiles (all 6 layers by default) from one map object to another. */
@@ -330,6 +475,10 @@ export function reachability(project, mapId, { from, runtime } = {}) {
         if (c.code === 201 && c.parameters[0] === 0 && c.parameters[1] === mapId) starts.push({ x: c.parameters[2], y: c.parameters[3], why: `transfer from ${entry.label}` });
       }
     }
+  }
+  if (!from) {
+    const m = /<rmmz-entry:(\d+),(\d+)>/.exec(String(map.note || ""));
+    if (m && !starts.some(s => s.x === Number(m[1]) && s.y === Number(m[2]))) starts.push({ x: Number(m[1]), y: Number(m[2]), why: "entry recorded by map build" });
   }
   const valid = starts.filter(s => inBounds(map, s.x, s.y));
   const seen = new Uint8Array(map.width * map.height);
@@ -512,6 +661,25 @@ export function setTileFlags(project, tilesetId, ids, what) {
   }
   if (changed) project.markDirty("Tilesets");
   return changed;
+}
+
+/** Which other maps use tiles whose flags were just changed: flags belong to the tileset, not the map. */
+export function flagImpact(project, tilesetId, ids) {
+  const set = new Set(ids);
+  const out = [];
+  for (const mapId of project.mapIds()) {
+    let map;
+    try {
+      map = project.map(mapId);
+    } catch {
+      continue;
+    }
+    if (map.tilesetId !== tilesetId) continue;
+    const used = new Set();
+    for (let i = 0; i < map.width * map.height * 4; i++) if (set.has(map.data[i])) used.add(map.data[i]);
+    out.push({ mapId, name: project.nameOf("map", mapId), tiles: [...used].sort((a, b) => a - b) });
+  }
+  return out;
 }
 
 export { mapFileName };

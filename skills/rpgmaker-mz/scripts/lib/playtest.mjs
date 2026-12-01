@@ -565,6 +565,10 @@ export async function runPlaytest(project, opts = {}) {
       await session.waitFrames(5);
     }
     if (opts.screenshot) report.screenshot = await session.screenshot(opts.screenshot).catch(e => (session._problem(session.warnings, "screenshot", e.message), null));
+    if (opts.wholeMap) {
+      const { screenshotWholeMap } = await import("./runtime.mjs");
+      report.wholeMap = await screenshotWholeMap(session, opts.wholeMap).catch(e => (session._problem(session.warnings, "whole-map", e.message), null));
+    }
     s = await session.state().catch(() => s);
     report.savesBlocked = await session.savesBlocked();
     report.scene = s?.scene ?? null;

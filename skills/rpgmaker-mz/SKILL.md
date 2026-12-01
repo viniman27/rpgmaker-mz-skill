@@ -37,7 +37,8 @@ accepts `--json`. Run `rmmz help` for the full list.
    real game, including scripted runs (`--script`) that walk up to events, use them,
    pick choices and assert the resulting state. A list can be structurally perfect and still do the
    wrong thing. `rmmz diff` is the last look before reporting: it shows exactly what
-   your edits changed, in readable form.
+   your edits changed, in readable form (against git; without git, against the state
+   before rmmz's first write, or `--since <backup>`).
 5. **Report** what changed, what you verified and how, and what you could not verify.
    If the game could not be run (`rmmz info` says so for data-only copies), say plainly
    that runtime behaviour is untested and list what the user should walk through.
@@ -192,7 +193,10 @@ You can build maps, including with a tileset the user hands you, but only by loo
 Never report a map as done without having looked at its render. Read
 `references/map-design.md` before the first blueprint: it has the room conventions
 (ceiling, wall face, floor), how oversized and animated objects work (character-sheet
-events), and what makes a scene read as designed rather than filled in.
+events), what makes a scene read as designed rather than filled in, and the quality bar
+with the self-critique every map ends with. `references/map-recipes.md` has the
+constructions for anything beyond one plain room: several rooms, doors, streets and
+buildings, night and light, big solid objects.
 
 ## Plugins
 
@@ -242,6 +246,7 @@ still be visibly wrong. Details, limits and scripted checks are in `references/p
 | `references/event-commands.md` | Exact parameter layout of every event command code and movement command |
 | `references/database.md` | Database fields, traits, effects, scopes, damage formulas, troop events |
 | `references/map-design.md` | Building or redecorating a map: tileset catalogs, blueprints, renders, new tilesets, decoration objects, composition |
+| `references/map-recipes.md` | Multi-room interiors, doors, exteriors, lighting and weather, collision for big objects, clutter, people as decoration |
 | `references/maps-and-tiles.md` | Tile ids, layers, autotiles, passability flags, regions, creating and resizing maps |
 | `references/plugin-development.md` | Writing or porting a plugin |
 | `references/playtest.md` | `rmmz trace` and `rmmz playtest`: options, runners, scripted assertions, what to do when the game cannot run |

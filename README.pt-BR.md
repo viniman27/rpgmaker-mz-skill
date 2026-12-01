@@ -35,7 +35,7 @@ projetos e conversas em português.
 | | |
 |---|---|
 | `skills/rpgmaker-mz/SKILL.md` | A skill: fluxo de trabalho, as armadilhas que importam e quando ler cada referência |
-| `skills/rpgmaker-mz/references/` | Nove referências: anatomia do projeto, API de scripts de evento, parâmetros de cada comando de evento, códigos do banco de dados, mapas e tiles, design de mapas, desenvolvimento de plugins, playtest, códigos de validação |
+| `skills/rpgmaker-mz/references/` | Dez referências: anatomia do projeto, API de scripts de evento, parâmetros de cada comando de evento, códigos do banco de dados, mapas e tiles, design de mapas, receitas de mapa, desenvolvimento de plugins, playtest, códigos de validação |
 | `skills/rpgmaker-mz/scripts/rmmz.mjs` | A CLI `rmmz` (Node.js, sem `npm install`) |
 | `tests/` | Testes sobre um projeto sintético (nenhum arquivo do RPG Maker é distribuído) |
 

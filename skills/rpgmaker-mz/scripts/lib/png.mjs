@@ -77,6 +77,33 @@ export class Image {
     return this;
   }
 
+  /** Copy of a rectangle (clamped to the image). */
+  crop(x0, y0, w, h) {
+    x0 = Math.max(0, Math.min(this.width - 1, x0));
+    y0 = Math.max(0, Math.min(this.height - 1, y0));
+    w = Math.max(1, Math.min(this.width - x0, w));
+    h = Math.max(1, Math.min(this.height - y0, h));
+    const out = new Image(w, h);
+    for (let y = 0; y < h; y++) out.data.set(this.data.subarray(((y0 + y) * this.width + x0) * 4, ((y0 + y) * this.width + x0 + w) * 4), y * w * 4);
+    return out;
+  }
+
+  /** Bounding box of non-transparent pixels inside a rectangle, or null. */
+  bounds(x0, y0, w, h) {
+    let minX = w, minY = h, maxX = -1, maxY = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (this.data[((y0 + y) * this.width + x0 + x) * 4 + 3] > 16) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    return maxX < 0 ? null : { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 };
+  }
+
   /** True when every pixel of the rectangle is fully transparent. */
   isEmpty(x0, y0, w, h) {
     for (let y = y0; y < y0 + h && y < this.height; y++) {

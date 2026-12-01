@@ -100,7 +100,7 @@ b.label("retry"); b.jumpToLabel("retry"); b.exit(); b.commonEvent(3)
 
 ```js
 b.switch(12, true)            b.switch([20, 25], false)        // range
-b.selfSwitch("A", true)
+b.selfSwitch("A", true)          b.selfSwitchOf(mapId, eventId, "A", false)   // another event's
 b.variable(7, "=", 10)        b.variable(7, "+=", { variable: 8 })
 b.variable(7, "=", { random: [1, 6] })
 b.variable(7, "=", { script: "$gameParty.gold()" })

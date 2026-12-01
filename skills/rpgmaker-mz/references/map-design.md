@@ -2,6 +2,9 @@
 
 How to go from "here is a tileset" to a map that looks deliberate. The mechanics of tile
 ids, layers and flags are in `maps-and-tiles.md`; this file is the workflow and the craft.
+`map-recipes.md` has the concrete constructions: several rooms on one map, doors,
+exteriors (streets, buildings), light and night, collision for big objects, clutter.
+Read it before a map that is more than one plain room.
 
 ## Contents
 
@@ -13,6 +16,7 @@ ids, layers and flags are in `maps-and-tiles.md`; this file is the workflow and 
 - [Objects that are not tiles](#objects-that-are-not-tiles)
 - [Walls and rooms](#walls-and-rooms)
 - [What makes a scene interesting](#what-makes-a-scene-interesting)
+- [The quality bar](#the-quality-bar)
 - [Blueprint reference](#blueprint-reference)
 - [Other tools](#other-tools)
 
@@ -24,8 +28,9 @@ rmmz tileset preview <tilesetId> 56:2x3 ... --out art/p.png    confirm which til
 (write blueprint.json)                           2. plan the room in text
 rmmz map build blueprint.json --render art/m.png 3. build and LOOK at the picture
 (edit blueprint, build again)                    4. repeat until it reads well
-rmmz map check <id>                              5. everything reachable?
-rmmz playtest --map <id>,x,y --screenshot ...    6. the real thing, with lighting and plugins
+rmmz map check <id> --runtime                    5. everything reachable, with the game's real collision?
+rmmz playtest --map <id> --whole-map out.png     6. the real thing: tint, glow, animation frames, plugins
+(self-critique against the quality bar)          7. fix the worst three things, or say what is left
 ```
 
 You cannot design a map you have not seen. Every step that produces an image is there to
@@ -36,7 +41,10 @@ three or four rounds.
 ## Step 1: learn the tileset
 
 `rmmz tileset list` shows which tileset each map uses and which image is in each slot.
-`rmmz tileset sheet <id> --out <dir>` writes one labelled picture per sheet:
+`rmmz tileset sheet <id> --out <dir>` writes one labelled picture per sheet. Start with the
+plain sheets to see what exists, then zoom into regions of interest with
+`rmmz tileset preview <id> <firstId>:8x4 ...` (2x, every tile labelled). `--split` cuts each
+dense sheet into four 2x quadrants when you need to read all of it:
 
 - **A1-A4 (autotiles)**: one 3x3 sample island per kind, so the border style is visible.
   The number under it is the id to paint with. `WALL` marks wall-type autotiles.
@@ -60,9 +68,11 @@ run a **palette test** on everything you are not sure of:
 rmmz tileset preview 10 12:2x2 58:2x2 83:5x2 232:2x2 --out art/palette.png
 ```
 
-Each block is drawn large from consecutive tiles. A block that shows a whole thing is
-right; one that shows half a bed and half a cabinet has the wrong size or id. This step
-saves a build round every time.
+Each block is drawn large from consecutive tiles, every tile labelled with its id
+(`EMPTY` marks fully transparent tiles, which do not belong to the object). A block that
+shows a whole thing is right; one that shows half a bed and half a cabinet has the wrong
+size or id. This step saves a build round every time. It is also how to compare ground
+kinds side by side before committing to a floor.
 
 Then record what you learned:
 
@@ -145,7 +155,11 @@ layer of a cell, and rows of characters.
 - `map build` replaces all tiles of the map and leaves events alone, so it is safe to
   rebuild as often as you like. To change an existing map by hand-placed pieces instead,
   use `rmmz map paint` / `rmmz map copy`.
-- `"map": <id>` rebuilds an existing map (it is resized to the rows); `"new"` creates one.
+- `"map": <id>` rebuilds an existing map (it is resized to the rows); `"new"` creates one,
+  and building the same `"new"` blueprint again rebuilds that map (matched by name).
+- Make the map at least as large as the screen (17x13 tiles at the default resolution):
+  a smaller map is drawn in the top-left corner with black bands. Pad a small room with
+  ceiling on all sides; the build warns when it is too small.
 - `--dry-run --render file.png` renders the result without saving anything.
 
 Count columns carefully: every row must have the same length, and coordinates in the
@@ -164,8 +178,12 @@ Open the render. Go through this list every time:
 3. **Readable floor plan?** Can you tell where to walk? Is the exit obvious?
 4. **Dead space?** Large empty rectangles of floor read as unfinished.
 5. **Repetition?** The same object in a row five times looks stamped.
-6. Then `rmmz map check <id>`: blocked tiles are from the tileset's flags, so a walkable
-   "table" means the flag is wrong (see below), not the map.
+6. **Zoom in.** `rmmz map render <id> --out z.png --crop x0,y0,x1,y1 --scale 2` on each
+   zone: half-tile misalignments and cut objects hide at full-map scale.
+7. Read the build's notes: it lists object tiles that are still fully walkable (decide
+   which are furniture and `block` them) and warns about walls opened by walkable tiles.
+8. Then `rmmz map check <id> --runtime`: blocked tiles come from the tileset's flags, so a
+   walkable "table" means the flag is wrong (see below), not the map.
 
 ## Bringing in a new tileset
 
@@ -206,6 +224,8 @@ rmmz tileset flag <newId> star 129-130,227
   and `star` replace each other. Regenerate the sheet afterwards and
   the label colours show your work. `--flags-from <id>` clones the flags of a tileset
   that uses the same images.
+- Flags belong to the tileset: changing one changes every map that uses the tileset.
+  `rmmz tileset flag` lists the other maps that use the tiles you touched.
 - Other flags: `counter` (talk across it: shop counters, reception desks), `bush`,
   `ladder`, `damage`, `terrain=N`, and per-direction `up=closed` etc. for ledges.
 - Packs are usually licensed assets. Use them in the user's project; never copy them
@@ -248,8 +268,14 @@ In a blueprint:
 ]
 ```
 
+`rmmz tileset chars <sheet> --out f.png` also prints, for every row, where the drawn pixels
+sit relative to the event's tile and whether the three patterns are an animation, three
+different pictures, or identical. Use those numbers to place tall and wide objects.
+
 `priority`: `below` (floor decals, light pools), `same` (solid things you bump into),
-`above` (things overhead). `stepAnime: true` cycles the three patterns, which is how
+`above` (things overhead). Solid decoration gets an invisible blocked tile under it;
+`"footprint": [w, h]` extends that to the ground area of a big object, `"blend": "add"`
+and `"opacity"` turn a glow sheet into light (see `map-recipes.md`). `stepAnime: true` cycles the three patterns, which is how
 flicker and glow animations play; leave it off for a static object. Decoration is
 created with direction fix on, so nothing turns it to another row (another object) when
 the player interacts. `through: true` lets the player walk through it.
@@ -308,6 +334,36 @@ A2 for ground and A1 for water; paint big ground areas first, then paths as `ove
 - **Match the game.** Look at two or three existing maps first
   (`rmmz map render <id> --out ...`) and stay in their density, palette and room size.
 
+## The quality bar
+
+A map is done when a stranger looking at the picture can say what the place is, who
+uses it and what just happened there. Before reporting, open the final in-game picture
+and answer these honestly:
+
+1. **Purpose**: is it obvious what this place is for, without a caption?
+2. **Zones**: are there distinct areas with different jobs (and, between rooms,
+   different walls and floors)?
+3. **Shape**: is the outline something other than a rectangle? Does the skyline or the
+   wall line vary?
+4. **Groups**: does furniture sit in clusters that make sense together, against walls
+   and in corners, with one clear open area?
+5. **Use**: are there signs of the people who use it, concentrated where they would be,
+   and at least one detail specific to *this* owner?
+6. **Focus**: is there one thing the eye goes to first, and does light or the floor lead
+   to it and to the exit?
+7. **Surfaces**: is the floor more than one flat material? Are the walls dressed without
+   being a shoulder-to-shoulder strip of objects?
+8. **Light**: does the mood fit (tint, glow), and does every bright spot have a source?
+9. **Wholeness**: is every object complete, on the right surface, aligned, not floating?
+10. **Play**: can the player reach everything they should (`--runtime`), is the exit
+    marked, are paths wide enough, is nothing important hidden?
+
+Then write the self-critique: a score out of 10 for "looks hand-made and lived-in" and
+the three things that most hold it back. If any of the three can be fixed with the
+tiles and objects available, fix it and build again; report the ones that cannot (no
+suitable tile, needs a lighting plugin, needs the user's decision). Do not report a
+first build as finished, and do not hide the weaknesses.
+
 ## Blueprint reference
 
 | Key | Meaning |
@@ -318,12 +374,13 @@ A2 for ground and A1 for water; paint big ground areas first, then paths as `ove
 | `entry` | `[x, y]` where the player arrives; used for the reachability check |
 | `use` | Path (relative to the blueprint) of a JSON file with shared `tiles` |
 | `tiles` | Names: `"name": id` or `"name": { "id", "w", "h" }`; override `use` |
-| `legend` | One character -> `{ ground, overlay, object, top, region, shadow }`; values are tile names or ids. A space is an empty cell |
+| `legend` | One character -> `{ ground, overlay, object, top, region, shadow }`; values are tile names or ids. A space is an empty cell. An explicit `shadow` (0-15, 0 = none) overrides the automatic wall shadow on that cell |
 | `rows` | Equal-length strings, top to bottom |
 | `regions` | `{ "5": [[x0, y0, x1, y1], ...] }` rectangles of a region id |
 | `shadows` | `false` to skip automatic wall shadows |
 | `objects` | `[{ tile, x, y, layer }]`: tiles placed by coordinate; `layer` is `object` (default), `top` or `overlay` |
-| `decor` | Decoration events: `name, x, y, sheet` (or `tile`), `index, direction, pattern, priority, through, stepAnime, directionFix, note` |
+| `mood` | `{ "tint": [r, g, b, gray], "weather": "rain"\|"storm"\|"snow", "power": 1-9 }`: a parallel event that keeps a screen tint and weather on this map |
+| `decor` | Decoration events: also `center: [x, y]` (aim by the art's centre), `footprint: [w, h]`, `block`, `blend: "add"`, `opacity`, `strength`; see below and `map-recipes.md`. Basic keys: `name, x, y, sheet` (or `tile`), `index, direction, pattern, priority, through, stepAnime, directionFix, note` |
 
 `rmmz map build <file> [--render out.png] [--no-grid] [--no-labels] [--dry-run] [--json]`.
 The render has a coordinate ruler and event labels by default; drop them for a clean
@@ -336,7 +393,8 @@ would be invisible), B-E tiles on a ground layer, unreachable events.
 ```
 rmmz map render <id> --out m.png [--grid] [--passability] [--regions] [--scale 0.5] [--no-events] [--no-labels]
 rmmz tileset preview <id> <tileId>:<w>x<h> ... --out p.png [--scale 2]
-rmmz map check <id> [--from x,y]         reachability from the entry points; exit status 1 if an event is cut off
+rmmz map check <id> [--from x,y] [--runtime]   reachability from the entry points (the blueprint's "entry" is remembered); exit status 1 if an event is cut off
+rmmz playtest --map <id> --whole-map out.png   in-game picture of the entire map, player hidden
 rmmz map copy <src> <x0,y0> <x1,y1> <dst> <x,y> [--from <other project or Map.json>]
 rmmz map shadows <id>                    recompute wall shadows after manual painting
 rmmz map paint ...                       single tiles and rectangles (maps-and-tiles.md)

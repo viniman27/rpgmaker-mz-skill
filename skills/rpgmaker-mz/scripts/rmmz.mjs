@@ -17,7 +17,7 @@ import * as builder from "./lib/builder.mjs";
 
 const BOOLEAN_FLAGS = new Set([
   "json", "dry-run", "force", "info", "no-assets", "no-plugins", "help", "enable", "first", "last", "create",
-  "new-game", "tour", "advance", "headed", "all", "unused", "regions", "no-backup", "strict", "version", "allow-save", "regex", "raw", "grid", "passability", "no-events", "no-labels", "no-grid", "overwrite-newer", "runtime", "database",
+  "new-game", "tour", "advance", "headed", "all", "unused", "regions", "no-backup", "strict", "version", "allow-save", "regex", "raw", "grid", "passability", "no-events", "no-labels", "no-grid", "overwrite-newer", "runtime", "database", "split",
 ]);
 
 function parseArgs(argv) {
@@ -412,11 +412,13 @@ commands.map = async (project, { pos, flags }) => {
     if (flags.json) return { ...r, render: image, reachability: { starts: check.starts, unreachable: check.unreachable, isolated: check.isolated }, ...res };
     out(`Map #${r.mapId} ${r.created ? "created" : "rebuilt"}: ${r.width}x${r.height}, ${r.shadows} shadow tile(s), ${r.decor.length} decoration event(s)${r.decorRemoved ? ` (${r.decorRemoved} old one(s) replaced)` : ""}.`);
     for (const w of r.warnings) out(`  WARNING ${w}`);
+    for (const n of r.notes || []) out(`  NOTE ${n}`);
+    if (r.created) out(`  The blueprint can keep "new": building it again rebuilds map #${r.mapId} (matched by name) instead of creating another.`);
     if (!check.starts.length) out("  Reachability not checked: no entry point is known yet (set \"entry\": [x, y] in the blueprint, or add a transfer into the map).");
     else {
       if (check.unreachable.length) out(`  WARNING unreachable from the entry: ${check.unreachable.map(e => `event #${e.id} "${e.name}" (${e.x},${e.y})`).join(", ")}`);
       if (check.isolated) {
-        out(`  NOTE ${check.isolated} walkable tile(s) cannot be reached from the entry ("?" below; fine for staff-only areas, a mistake if a room is cut off):`);
+        out(`  NOTE ${check.isolated} walkable tile(s) cannot be reached from the entry ("?" below; fine for staff-only areas, a mistake if a room is cut off). This is the static view from tileset flags${(await import("./lib/analysis.mjs")).movementPlugins(project).length ? "; this project has a movement plugin, so confirm with: rmmz map check " + r.mapId + " --runtime" : ""}:`);
         out(check.grid.map((row, y) => "    " + String(y).padStart(3) + " " + row).join("\n"));
         if (bp.entry) out(`  Same view later: rmmz map check ${r.mapId} --from ${bp.entry[0]},${bp.entry[1]}`);
       }
@@ -460,7 +462,7 @@ commands.map = async (project, { pos, flags }) => {
       ? `Map #${mapId}: ${r.reached} tile(s) reachable on foot (flooded in the running game with the player's own collider, in the pixel-movement plugin's ${opts.runtime.step}px steps).`
       : `Map #${mapId}: ${r.reached} tile(s) reachable of ${r.walkable} walkable${flags.runtime ? " (asked the running game tile by tile)" : ""}.`);
     if (staticGrid) out(r.differsFromStatic ? `${r.differsFromStatic} tile(s) differ from the static (tileset flag) view: the game decides collision differently here, trust this view.` : "Same result as the static (tileset flag) view.");
-    if (!r.starts.length) out("No entry point known (not the start map and no transfer leads here). Pass --from x,y.");
+    if (!r.starts.length) out("No entry point known (not the start map, no transfer leads here, no entry recorded by a blueprint). Pass --from x,y with any tile the player can stand on, for example the tile inside the door.");
     for (const s of r.starts) out(`  entry (${s.x},${s.y}) — ${s.why}`);
     for (const s of r.invalidStarts) out(`  ERROR entry (${s.x},${s.y}) is outside the map — ${s.why}`);
     out(r.grid.map((row, y) => String(y).padStart(3) + " " + row).join("\n"));
@@ -541,6 +543,14 @@ commands.map = async (project, { pos, flags }) => {
       grid: !!flags.grid, passability: !!flags.passability, regions: !!flags.regions, events: !flags["no-events"],
       labels: !flags["no-labels"], scale: flags.scale ? Number(flags.scale) : 1,
     });
+    if (flags.crop) {
+      const m = /^(\d+),(\d+),(\d+),(\d+)$/.exec(String(flags.crop));
+      if (!m) throw new RmmzError("--crop takes tile coordinates x0,y0,x1,y1 (inclusive).");
+      const k = (flags.scale ? Number(flags.scale) : 1) * r.tileSize;
+      const off = flags.grid ? 18 * (flags.scale ? Number(flags.scale) : 1) : 0;
+      const [x0, y0, x1, y1] = m.slice(1).map(Number);
+      r.image = r.image.crop(Math.round(off + Math.min(x0, x1) * k), Math.round(off + Math.min(y0, y1) * k), Math.round((Math.abs(x1 - x0) + 1) * k), Math.round((Math.abs(y1 - y0) + 1) * k));
+    }
     png.writePng(file, r.image);
     const data = { id: mapId, file, width: r.image.width, height: r.image.height, tiles: `${r.width}x${r.height}`, missing: r.missing, notes: r.notes };
     if (flags.json) return data;
@@ -621,8 +631,19 @@ commands.tileset = async (project, { pos, flags }) => {
     for (const s of cat.sheets) {
       if (only && !only.has(s.sheet)) continue;
       const file = path.join(dir, `tileset${String(id).padStart(3, "0")}_${s.sheet}.png`);
-      const scale = flags.scale ? Number(flags.scale) : 1;
+      const scale = flags.scale ? Number(flags.scale) : flags.split ? 2 : 1;
       const picture = s.image.scaled(scale);
+      if (flags.split && picture.height > 900) {
+        // dense sheets are unreadable in one picture: cut into four quadrants
+        const hw = Math.ceil(picture.width / 2);
+        const hh = Math.ceil(picture.height / 2);
+        [["a", 0, 0], ["b", hw, 0], ["c", 0, hh], ["d", hw, hh]].forEach(([tag, x, y]) => {
+          const part = file.replace(/\.png$/, `_${tag}.png`);
+          png.writePng(part, picture.crop(x, y, Math.min(hw + 8, picture.width - x), Math.min(hh + 8, picture.height - y)));
+          files.push({ sheet: s.sheet + tag, source: s.source, file: part, tiles: s.tiles.length, width: hw, height: hh, layout: s.layout + " (quadrant: a top-left, b top-right, c bottom-left, d bottom-right)" });
+        });
+        continue;
+      }
       png.writePng(file, picture);
       files.push({ sheet: s.sheet, source: s.source, file, tiles: s.tiles.length, width: picture.width, height: picture.height, layout: s.layout });
     }
@@ -705,7 +726,11 @@ commands.tileset = async (project, { pos, flags }) => {
     png.writePng(file, r.image);
     if (flags.json) return { name, file, ...r.geometry };
     const ts = project.system.tileSize || 48;
+    const info = render.characterInfo(project, name);
     out(`${file}: ${name} — ${r.geometry.big ? "single character" : "8 characters (index 0-7)"}, frame ${r.geometry.frameW}x${r.geometry.frameH}px (${(r.geometry.frameW / ts).toFixed(1)} x ${(r.geometry.frameH / ts).toFixed(1)} tiles). An event shows one frame: rows are direction 2/4/6/8, columns are pattern 0/1/2. The frame's bottom centre sits on the event's tile.`);
+    out("Where the drawn pixels sit relative to the event's tile (x: 0 = tile's left edge, y: 0 = tile's top; negative y is above the tile), and what the three patterns are:");
+    for (const row of info.rows) out(`  index ${row.index} direction ${row.direction}: ${row.widthTiles}x${row.heightTiles} tiles, x ${row.left}..${row.right}, y ${row.top}..${row.bottom} — ${row.patterns}`);
+    out("To centre a picture on a spot, choose the event tile so that range covers it (e.g. art at y -4..1 is centred 1.5 tiles above the event).");
     return;
   }
   if (sub === "add") {
@@ -732,6 +757,8 @@ commands.tileset = async (project, { pos, flags }) => {
     const res = commit(project, flags);
     if (flags.json) return { tileset: id, flag: what, tiles: ids.length, changed: n, ...res };
     out(`${n} of ${ids.length} tile flag(s) changed to "${what}" on tileset #${id}.`);
+    const impact = design.flagImpact(project, id, ids).filter(m => m.tiles.length);
+    if (impact.length) out(`Flags belong to the tileset, so this also changes: ${impact.map(m => `map #${m.mapId} "${m.name}" (uses ${m.tiles.length > 8 ? m.tiles.slice(0, 8).join(",") + ",..." : m.tiles.join(",")})`).join("; ")}. Re-check those maps (rmmz map check <id> --from x,y, or with --runtime).`);
     return;
   }
   throw new RmmzError(`Unknown tileset subcommand "${sub}". Use: list, sheet <id> --out <dir>, chars [name --out file], add, flag.`);
@@ -961,9 +988,20 @@ commands.diff = async (project, { pos, flags }) => {
     against = flags.since ? `the state before backup ${b.name} (everything rmmz changed since then)` : `backup ${b.name}`;
   } else {
     const ref = pos[0] || "HEAD";
-    reader = a.gitReader(project, ref);
-    names = a.dataFileNames(project);
-    against = ref;
+    try {
+      reader = a.gitReader(project, ref);
+      names = a.dataFileNames(project);
+      against = ref;
+    } catch (e) {
+      if (!e.notGit) throw e;
+      // No git: fall back to everything rmmz itself has changed, from its oldest backup.
+      const sets = project.backups();
+      if (!sets.length) throw new RmmzError("This project is not in a git repository and rmmz has made no backups yet, so there is nothing to compare with.");
+      const b = a.backupReader(project, sets[sets.length - 1].name, { since: true });
+      names = b.names;
+      reader = name => b.reader(name) ?? null;
+      against = `the state before rmmz's first write here (backup ${b.name}); no git repository. Narrow it with --since <backup> (names: rmmz restore)`;
+    }
   }
   const sections = a.diffData(project, names, reader);
   if (flags.json) return { against, sections };
@@ -1360,7 +1398,7 @@ commands.playtest = async (project, { flags }) => {
     wait: flags.wait ? int(flags.wait, "--wait") : undefined,
     settle: flags.settle ? int(flags.settle, "--settle") : undefined,
     eval: flags["eval-file"] ? fs.readFileSync(flags["eval-file"], "utf8") : flags.eval,
-    screenshot: flags.screenshot, shotsDir: flags.shots, allowSave: !!flags["allow-save"],
+    screenshot: flags.screenshot, shotsDir: flags.shots, allowSave: !!flags["allow-save"], wholeMap: flags["whole-map"],
   };
   for (const k of Object.keys(opts)) if (opts[k] === undefined) delete opts[k];
   if (flags.script) {
@@ -1416,6 +1454,7 @@ commands.playtest = async (project, { flags }) => {
   for (const w of report.warnings) out(`WARN  [${w.type}]${w.context ? ` (${w.context})` : ""} ${w.message}`);
   if (report.result !== undefined) out(`Result: ${typeof report.result === "string" ? report.result : JSON.stringify(report.result, null, 2)}`);
   if (report.screenshot) out(`Screenshot: ${report.screenshot}`);
+  if (report.wholeMap) out(`Whole map: ${report.wholeMap.file} (${report.wholeMap.width}x${report.wholeMap.height}px, stitched from ${report.wholeMap.screens} screen(s), player hidden)`);
   if (report.savesBlocked) out(`Note: ${report.savesBlocked} write(s) to save storage were blocked (autosave or config). Pass --allow-save to let the game write saves.`);
   out(report.ok ? "PASS: no errors." : `FAIL: ${report.errors.length} error(s).`);
 };
@@ -1538,9 +1577,10 @@ Inspect
   info                                   project summary
   validate [--info] [--no-assets] [--no-plugins] [--only code,...]
   map list | map show <id> [--regions|--mode layer] | map tile <id> <x,y>
-  map render <id> --out file.png [--grid --passability --regions --scale 0.5 --no-events --no-labels]
+  map render <id> --out file.png [--grid --passability --regions --scale 2 --crop x0,y0,x1,y1 --no-events --no-labels]
   map check <id> [--from x,y] [--runtime]   can every event be reached? --runtime asks the running game (plugin collision)
-  tileset list | tileset sheet <id> --out <dir> [--sheet B,C] [--scale 2]     labelled catalog pictures
+  tileset list | tileset sheet <id> --out <dir> [--sheet B,C] [--scale 2] [--split]   labelled catalog pictures
+                                         (--split: 2x, each dense sheet cut into four readable quadrants)
   tileset preview <id> <tileId>:<w>x<h> ... --out file.png     draw blocks of tiles large (which tiles form one object?)
   tileset chars [--grep text] | tileset chars <name> --out file.png
   tileset icons --out file.png [--from n --count n]    the icon sheet with every iconIndex labelled
@@ -1587,6 +1627,7 @@ Change (all accept --dry-run; every write is backed up under .rmmz-backups/)
 Test
   playtest [--new-game] [--map id[,x,y]] [--tour [--maps 1,2,3] [--shots dir]] [--common-event id]
            [--advance] [--wait frames] [--eval js | --eval-file f] [--screenshot file.png]
+           [--whole-map file.png]         in-game picture of the entire map (with --map), player hidden
            [--runner auto|nwjs|browser] [--nwjs path] [--browser path] [--headed] [--timeout sec]
            [--allow-save]                 (by default the game cannot write save files during a playtest)
   playtest --script steps.json           scripted run: transfer, set state, interact with events, choose, walk, expect (references/playtest.md)

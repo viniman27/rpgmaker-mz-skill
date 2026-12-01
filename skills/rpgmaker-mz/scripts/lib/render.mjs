@@ -305,6 +305,14 @@ export function previewTiles(project, tilesetId, specs, { scale = 2 } = {}) {
       }
     }
     img.blit(tile.scaled(scale), 0, 0, b.pw, b.ph, b.x, b.y);
+    for (let dy = 0; dy < b.h; dy++) {
+      for (let dx = 0; dx < b.w; dx++) {
+        if (b.id >= TILE.A1) continue;
+        const id = b.id + dx + dy * 8;
+        const blank = tile.isEmpty(dx * size, dy * size, size, size);
+        img.text(blank ? `${id} EMPTY` : String(id), b.x + dx * size * scale + 2, b.y + dy * size * scale + 2, blank ? [255, 150, 150, 255] : [255, 255, 160, 255], 1);
+      }
+    }
     for (let dx = 1; dx < b.w; dx++) img.fill(b.x + dx * size * scale, b.y, 1, b.ph, [255, 255, 255, 50]);
     for (let dy = 1; dy < b.h; dy++) img.fill(b.x, b.y + dy * size * scale, b.pw, 1, [255, 255, 255, 50]);
     img.outline(b.x - 1, b.y - 1, b.pw + 2, b.ph + 2, LINE);
@@ -365,6 +373,55 @@ export function characterSheet(project, name) {
   return { image: img, geometry: g, width: src.width, height: src.height };
 }
 
+/**
+ * Facts about a character sheet that are hard to judge by eye: for every
+ * direction row of every character, where the drawn pixels sit relative to the
+ * event's tile, and whether the three patterns are an animation or three
+ * different pictures.
+ */
+export function characterInfo(project, name) {
+  const file = project.path("img", "characters", name + ".png");
+  if (!fs.existsSync(file)) throw new RmmzError(`img/characters/${name}.png does not exist.`);
+  const src = readPng(file);
+  const g = characterGeometry(name, src);
+  const ts = project.system.tileSize || 48;
+  const rows = [];
+  const blocks = g.big ? [[0, 0]] : [[0, 0], [1, 0], [2, 0], [3, 0], [0, 1], [1, 1], [2, 1], [3, 1]];
+  blocks.forEach(([bx, by], index) => {
+    [2, 4, 6, 8].forEach((direction, r) => {
+      const frames = [0, 1, 2].map(p => ({ x: (bx * 3 + p) * g.frameW, y: (by * 4 + r) * g.frameH }));
+      const boxes = frames.map(f => src.bounds(f.x, f.y, g.frameW, g.frameH));
+      if (boxes.every(b => !b)) return;
+      // difference between pattern 0 and the others, as a share of the drawn area
+      const diff = other => {
+        let changed = 0;
+        let drawn = 0;
+        for (let y = 0; y < g.frameH; y++) {
+          for (let x = 0; x < g.frameW; x++) {
+            const a = ((frames[0].y + y) * src.width + frames[0].x + x) * 4;
+            const b = ((frames[other].y + y) * src.width + frames[other].x + x) * 4;
+            const va = src.data[a + 3] > 16;
+            const vb = src.data[b + 3] > 16;
+            if (!va && !vb) continue;
+            drawn++;
+            if (va !== vb || Math.abs(src.data[a] - src.data[b]) + Math.abs(src.data[a + 1] - src.data[b + 1]) + Math.abs(src.data[a + 2] - src.data[b + 2]) > 48) changed++;
+          }
+        }
+        return drawn ? changed / drawn : 0;
+      };
+      const d = Math.max(diff(1), diff(2));
+      const kind = boxes.filter(Boolean).length < 3 ? "partly empty" : d < 0.01 ? "static (3 identical patterns)" : d < 0.2 ? "probably an animation (stepAnime) - confirm on the picture" : "3 different pictures (pick one pattern, no stepAnime)";
+      const b = boxes.find(Boolean);
+      // event tile: horizontally centred on the frame, bottom of the frame = bottom of the tile (minus 6px unless an object sheet)
+      const shift = g.object ? 0 : 6;
+      const left = (b.x - (g.frameW - ts) / 2) / ts;
+      const top = (b.y + shift - (g.frameH - ts)) / ts;
+      rows.push({ index, direction, patterns: kind, widthTiles: +(b.w / ts).toFixed(2), heightTiles: +(b.h / ts).toFixed(2), left: +left.toFixed(2), top: +top.toFixed(2), right: +(left + b.w / ts).toFixed(2), bottom: +(top + b.h / ts).toFixed(2) });
+    });
+  });
+  return { name, geometry: g, rows };
+}
+
 // ---- map rendering ---------------------------------------------------------
 
 /**
@@ -412,6 +469,7 @@ export function renderMap(project, mapId, opts = {}) {
   }
 
   const eventMarks = [];
+  let glows = 0;
   if (opts.events !== false) {
     const sheets = new Map();
     const evs = (map.events || []).filter(Boolean).sort((a, b) => a.y - b.y);
@@ -421,6 +479,12 @@ export function renderMap(project, mapId, opts = {}) {
       const cx = margin + ev.x * size;
       const cy = margin + ev.y * size;
       let drawn = false;
+      // additive glow sprites are light, not objects: drawn normally they would be an opaque haze
+      const additive = page && page.moveType === 3 && (page.moveRoute?.list || []).some(c => c.code === 43 && c.parameters[0] === 1);
+      if (additive && !opts.glow) {
+        glows++;
+        continue;
+      }
       if (g && g.tileId > 0) {
         art.draw(img, g.tileId, cx, cy);
         drawn = true;
@@ -494,6 +558,7 @@ export function renderMap(project, mapId, opts = {}) {
     img.outline(margin + start.x * size + 1, margin + start.y * size + 1, size - 2, size - 2, [120, 255, 120, 255]);
     img.text("START", margin + start.x * size + 3, margin + start.y * size + size - 9, [120, 255, 120, 255], 1);
   }
+  if (glows) notes.push(`${glows} additive glow sprite(s) are not drawn in the static render; see them with rmmz playtest --map <id> --whole-map`);
   const out = opts.scale && opts.scale !== 1 ? img.scaled(opts.scale) : img;
   return { image: out, width: map.width, height: map.height, tileSize: size, missing: art.missing, notes };
 }

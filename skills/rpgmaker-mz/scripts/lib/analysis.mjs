@@ -289,7 +289,9 @@ export function gitReader(project, ref) {
   try {
     prefix = execFileSync("git", ["-C", project.root, "rev-parse", "--show-prefix"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   } catch {
-    throw new RmmzError("This project is not in a git repository. Compare against a backup instead: rmmz diff --backup");
+    const err = new RmmzError("not-git");
+    err.notGit = true;
+    throw err;
   }
   try {
     execFileSync("git", ["-C", project.root, "rev-parse", "--verify", ref + "^{commit}"], { stdio: ["ignore", "pipe", "pipe"] });

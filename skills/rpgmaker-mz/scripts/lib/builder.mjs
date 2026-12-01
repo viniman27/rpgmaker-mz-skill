@@ -247,6 +247,10 @@ export class EventBuilder {
   }
 
   selfSwitch(letter, on = true) { return this._push(123, [String(letter).toUpperCase(), on ? 0 : 1]); }
+  /** Self switch of another event (the event command only reaches "this event"). */
+  selfSwitchOf(mapId, eventId, letter, on = true) {
+    return this.script(`$gameSelfSwitches.setValue([${Number(mapId)}, ${Number(eventId)}, "${String(letter).toUpperCase()}"], ${on ? "true" : "false"});`);
+  }
   timerStart(seconds) { return this._push(124, [0, seconds]); }
   timerStop() { return this._push(124, [1, 0]); }
 
