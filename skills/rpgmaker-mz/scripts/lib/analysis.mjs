@@ -282,13 +282,15 @@ export function diffData(project, names, old) {
 
 /** Parsed content of a data file at a git revision, or null. */
 export function gitReader(project, ref) {
-  let top;
+  // Ask git for the project's path inside the repository. Computing it from two
+  // absolute paths breaks when they are spelled differently (8.3 short names on
+  // Windows, /var -> /private/var on macOS).
+  let prefix;
   try {
-    top = execFileSync("git", ["-C", project.root, "rev-parse", "--show-toplevel"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    prefix = execFileSync("git", ["-C", project.root, "rev-parse", "--show-prefix"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   } catch {
-    throw new RmmzError("This project is not in a git repository. Compare against a backup instead: rmmz diff --backup latest");
+    throw new RmmzError("This project is not in a git repository. Compare against a backup instead: rmmz diff --backup");
   }
-  const rel = path.relative(top, project.root).replace(/\\/g, "/");
   try {
     execFileSync("git", ["-C", project.root, "rev-parse", "--verify", ref + "^{commit}"], { stdio: ["ignore", "pipe", "pipe"] });
   } catch {
@@ -296,7 +298,7 @@ export function gitReader(project, ref) {
   }
   return name => {
     try {
-      const text = execFileSync("git", ["-C", project.root, "show", `${ref}:${rel ? rel + "/" : ""}data/${name}.json`], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
+      const text = execFileSync("git", ["-C", project.root, "show", `${ref}:${prefix}data/${name}.json`], { encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
       return JSON.parse(text.replace(/^﻿/, ""));
     } catch {
       return null;
