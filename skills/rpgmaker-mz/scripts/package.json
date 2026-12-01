@@ -1,0 +1,9 @@
+{
+  "name": "rmmz",
+  "version": "0.1.0",
+  "description": "Command-line toolkit for RPG Maker MZ projects",
+  "type": "module",
+  "bin": { "rmmz": "rmmz.mjs" },
+  "engines": { "node": ">=18" },
+  "license": "MIT"
+}

@@ -1,0 +1,213 @@
+---
+name: rpgmaker-mz
+description: Develop RPG Maker MZ games - read, validate, edit and playtest a project's data (maps, events, common events, database, switches and variables), write and lint MZ plugins, and manage js/plugins.js. Use this whenever the work touches an RPG Maker MZ project (a folder with game.rmmzproject, data/System.json, data/MapNNN.json, js/rmmz_*.js or js/plugins/), or the user mentions RPG Maker, RMMZ, MZ plugins, plugin commands, event commands, common events, switches/variables, tilesets, notetags, or asks to add an NPC, cutscene, shop, quest, item, enemy or map to such a game - even if they do not name the engine. Also use it to find out why an MZ game crashes, soft-locks, or shows "Failed to load".
+compatibility: Node.js 18+ (the playtest command needs Node 22+ and either the RPG Maker MZ install or a Chromium-family browser). No npm install.
+---
+
+# RPG Maker MZ development
+
+An MZ project is a folder of JSON files plus JavaScript. The JSON is easy to break in
+ways the editor never would: an indent that is off by one, a missing block terminator,
+an id that points at nothing. The engine does not validate any of it; it crashes or
+silently skips at runtime. This skill ships a CLI, `rmmz`, that reads the project the
+way the engine does, writes it the way the editor does, and can boot the real game to
+check the result.
+
+`rmmz` means: `node <this skill's directory>/scripts/rmmz.mjs`. It finds the project
+from the current directory (walking upward) or from `--project <dir>`. Every command
+accepts `--json`. Run `rmmz help` for the full list.
+
+## The working loop
+
+1. **Orient.** `rmmz info`, then `rmmz validate`. Know what was already broken before
+   you touch anything, so you do not get blamed for it or build on top of it.
+2. **Read through the tool, not the raw JSON.** `rmmz map show 3`, `rmmz event show 3 6`,
+   `rmmz ce show 1`, `rmmz refs switch 12`, `rmmz find "text"`. The decompiled view is a
+   fraction of the size of the JSON, resolves every id to its name, and numbers each
+   command with the index the editing API uses.
+3. **Change through the tool.** One-line changes have commands (`rmmz db set`,
+   `rmmz switch new`, `rmmz event add`, `rmmz plugin set` ...). Anything with logic in it
+   is an edit script run with `rmmz run` (below). `--dry-run` prints the resulting
+   command lists without writing. Real writes are backed up in `.rmmz-backups/` inside
+   the project (`rmmz restore latest` undoes the last one).
+4. **Verify.** `rmmz validate` again. Then check behaviour: `rmmz trace` simulates an
+   event's flow and state changes for a given situation, and `rmmz playtest` runs the
+   real game. A list can be structurally perfect and still do the wrong thing.
+5. **Report** what changed, what you verified and how, and what you could not verify.
+   If the game could not be run (`rmmz info` says so for data-only copies), say plainly
+   that runtime behaviour is untested and list what the user should walk through.
+
+Hand-editing `data/*.json` is the fallback, not the default. If you must, read
+`references/project-anatomy.md` first and run `rmmz validate` straight after.
+
+## Things that silently go wrong
+
+These are the reasons the tool exists. Keep them in mind even when using it.
+
+- **The editor overwrites you.** RPG Maker MZ loads the whole project into memory and
+  writes all of it back on Save. Edits made on disk while the project is open are lost
+  the next time the user saves. `rmmz` warns when the editor is running; tell the user to
+  close the project **without saving** and reopen it. Ask before a large batch of edits.
+- **Ids are array indexes.** `$dataItems[5]` is the sixth element, and its `id` must be 5.
+  Element 0 is always `null`. Never delete a row or reorder; blank it instead. New rows
+  go at the end (`rmmz db add`).
+- **Switch and variable ids are global and unlabelled in the data.** Reusing one that
+  another event already uses is the classic invisible bug. Allocate with
+  `rmmz switch new <name>` / `rmmz variable new <name>`, which skip every id that is named
+  or referenced anywhere. Use self switches for state that belongs to one event.
+- **Event lists are indentation-sensitive.** Every block (`If`, `Else`, `When`, `Loop`,
+  battle results) holds its body one indent deeper, the body ends with a code-0 command,
+  and the block is closed by its own end code. Text and script lines are separate
+  continuation commands. The EventBuilder writes all of this; `rmmz` refuses to save a
+  list that breaks these rules.
+- **Autorun pages must end themselves.** An Autorun page that does not flip a switch,
+  self switch or variable that its own conditions depend on runs forever and freezes the
+  game. Parallel pages need a `wait` or they burn a frame's worth of logic 60 times a second.
+- **Plugin commands are addressed by file name.** `PluginManager.registerCommand` and the
+  event command both key on the plugin's file name without `.js`. Rename the file, or get
+  the constant wrong, and the game throws `Method X:y not found` only when the event runs.
+- **Plugin parameters and command arguments are always strings.** `"true"`, `"12"`, and
+  JSON-in-a-string for arrays and structs. Convert once, at the top of the plugin.
+- **Asset names are case-sensitive everywhere except Windows.** `Actor1.png` referenced
+  as `actor1` works in the editor and fails on web, macOS, Linux and mobile builds.
+- **Never change a map's `width`/`height` by hand.** The tile array is addressed through
+  them. Use `rmmz map resize`.
+
+## Finding out why a game misbehaves
+
+Start from the symptom, but let the tool do the searching: `rmmz validate` reports most
+causes of freezes ("autorun-lock"), vanished text ("cont-orphan"), "Method not found"
+crashes ("plugin-command-*"), "Failed to load" ("asset-missing") and wrong destinations
+("transfer-out-of-bounds") with the exact event and command index. Read the suspect with
+`rmmz event show <map> <event> --raw`, reproduce its logic with `rmmz trace`, and confirm
+with `rmmz playtest` when the game is runnable.
+
+Fix what the user asked about and what has one obviously right answer. Where a fix needs
+a design decision (which item an enemy was meant to drop, where a door should lead),
+make the least surprising choice or leave it, and say which. Mention other findings
+without acting on them; `references/validation-codes.md` explains each code and its fix.
+
+## Editing events: `rmmz run`
+
+Write a small script and let `rmmz` run it. The script receives an API, mutates the
+project in memory, and `rmmz` validates and saves (with a backup) when it returns.
+Put scripts in a scratch folder, not in the game project.
+
+```js
+// add-chest.mjs  —  rmmz run add-chest.mjs
+export default async ({ project, addEvent, list, insert, cond, ops, log }) => {
+  const opened = ops.allocate(project, "switch", "ruins_chest_opened");
+
+  const id = addEvent(4, {                       // map 4
+    name: "Chest", x: 12, y: 7,
+    pages: [
+      { image: { characterName: "!Chest", characterIndex: 0 },
+        list: b => b
+          .se("Chest1")
+          .item(7, 3)                            // +3 of item #7
+          .text("Found 3 \\C[2]Ether\\C[0]!")
+          .switch(opened, true)
+          .selfSwitch("A", true) },
+      { conditions: { selfSwitch: "A" },
+        image: { characterName: "!Chest", characterIndex: 0, direction: 8 },
+        list: b => b.text("It's empty.") },
+    ],
+  });
+
+  // make an existing NPC react: insert at the top of map 4, event 2, page 1
+  insert(list({ mapId: 4, eventId: 2, page: 1 }), 0, b =>
+    b.if(cond.switch(opened), t => t.text("So you found the old chest.", { name: "Elder" })));
+
+  log(`chest is event #${id}, switch #${opened}`);
+};
+```
+
+The builder covers messages, choices, branches, loops, switches and variables, items and
+gold, transfers, movement routes, pictures, audio, battles, shops, actors, scripts and
+plugin commands. `references/event-scripting.md` has the whole API and the list-surgery
+helpers (`insert`, `append`, `remove`, `replace`, `setList`). For a command the builder
+has no method for, pass raw commands with `.raw([...])` using the layouts in
+`references/event-commands.md`.
+
+Design habits that keep event logic maintainable:
+
+- Read every page of an event before changing one. A line added to page 1 is never
+  seen by players for whom page 2 is already active; say so when that is the case.
+- Scripts get re-run. Guard additions (`if (!findEvent(4, "Chest")) addEvent(...)`) so a
+  second run does not create a second chest.
+- Before inventing a pattern, look at how the project already does it
+  (`rmmz event list <map>`, `rmmz find`). Match its naming, its switch ranges, its
+  message style and its plugin commands.
+- One-shot interactions: self switch A on the first page, a second page conditioned on it.
+- Shared logic belongs in a common event that events call, not copied into each event.
+- Name every switch and variable you allocate. An unnamed id is invisible in the editor.
+
+## Database, maps, text
+
+- Database rows: `rmmz db list|get|set|add <kind>`. `set` rejects unknown field names and
+  type changes, which catches typos that the engine would silently ignore. Field meanings,
+  trait and effect codes, scopes and damage formulas are in `references/database.md`.
+- Maps: `rmmz map show <id>` draws passability with events overlaid, so you can pick
+  coordinates that are walkable and free. `map new`, `map resize`, `map paint` (tiles,
+  regions, autotile shapes) are documented in `references/maps-and-tiles.md`. Detailed
+  tile art is still best done in the editor; say so rather than producing an ugly map.
+- Dialogue passes (proofreading, rewriting, translating): `rmmz text export --out f.json`,
+  edit the `text` fields, `rmmz text import f.json`. Message control codes (`\V[n]`,
+  `\N[n]`, `\C[n]`, `\!`, `\.` ...) are listed in `references/project-anatomy.md`.
+
+## Plugins
+
+- Understand what is installed before writing anything: `rmmz plugin list`,
+  `rmmz plugin info <name>` (commands, arguments, parameters, dependencies).
+- Start a plugin with `rmmz plugin new <Name> --param ... --command ... --enable`. It
+  generates a correct annotation header, parameter parsing and command registration.
+- Check with `rmmz plugin lint <Name>`: syntax, annotation types, `@command` versus
+  `registerCommand`, name mismatches, `@base`/`@orderAfter` against the real load order.
+- Configure with `rmmz plugin set <name> param=value` and order with `rmmz plugin move`.
+  Do not edit `js/plugins.js` by hand, and never edit `js/rmmz_*.js`: put behaviour
+  changes in a plugin that aliases the original method.
+
+Read `references/plugin-development.md` before writing plugin code. It covers the
+annotation grammar, aliasing, where to hook each kind of behaviour, save-data rules,
+notetags, new scenes and windows, and the differences from MV that trip up ported code.
+
+## Testing
+
+`rmmz playtest` boots the game and reports what a tester would hit: crashes, the
+"Failed to load" screen, console errors, and which scene it ended on.
+
+```
+rmmz playtest                              boot to the title screen
+rmmz playtest --new-game                   start a new game, land on the start map
+rmmz playtest --map 4,12,8 --screenshot shot.png
+rmmz playtest --tour --shots shots/        visit every map, screenshot each
+rmmz playtest --common-event 3 --advance   run a common event, pressing OK through messages
+rmmz playtest --new-game --eval "$gameVariables.value(7)"
+```
+
+It uses the NW.js that ships with RPG Maker MZ when it can find it (same runtime as the
+editor's playtest), otherwise a headless browser. Writing save files is blocked during
+a playtest (autosave would otherwise overwrite the developer's own slot); `--allow-save`
+lifts that, so ask first. Look at the screenshots: a map can load without errors and
+still be visibly wrong. Details, limits and scripted checks are in `references/playtest.md`.
+
+## Reference map
+
+| Read | When |
+|---|---|
+| `references/project-anatomy.md` | Hand-editing JSON, file layouts, message control codes, what the editor caches |
+| `references/event-scripting.md` | Writing `rmmz run` scripts: EventBuilder, conditions, routes, pages, list surgery |
+| `references/event-commands.md` | Exact parameter layout of every event command code and movement command |
+| `references/database.md` | Database fields, traits, effects, scopes, damage formulas, troop events |
+| `references/maps-and-tiles.md` | Tile ids, layers, autotiles, passability flags, regions, creating and resizing maps |
+| `references/plugin-development.md` | Writing or porting a plugin |
+| `references/playtest.md` | `rmmz trace` and `rmmz playtest`: options, runners, scripted assertions, what to do when the game cannot run |
+| `references/validation-codes.md` | What each `rmmz validate` / `plugin lint` code means and how to fix it |
+
+## Scope
+
+This targets RPG Maker **MZ**. On an MV project the read-only commands mostly work, but
+plugin tooling and playtest assume MZ; say so and proceed carefully. The tool never
+touches `js/rmmz_*.js`, `img/`, `audio/` or save files. Every write is backed up under
+`.rmmz-backups/` in the project (`rmmz restore` lists and restores them); suggest adding
+that folder to `.gitignore`.

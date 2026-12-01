@@ -1,0 +1,13 @@
+{
+  "name": "rpgmaker-mz-skill",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Agent skill and CLI toolkit for RPG Maker MZ development",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "test": "node --test tests/core.test.mjs tests/cli.test.mjs tests/trace.test.mjs",
+    "docs": "node skills/rpgmaker-mz/scripts/rmmz.mjs doc commands > skills/rpgmaker-mz/references/event-commands.md"
+  }
+}
