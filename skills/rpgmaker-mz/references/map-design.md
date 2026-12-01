@@ -221,6 +221,7 @@ doors, flickering signs, big trees, vehicles, glowing lights and machines as **c
 sheets**, placed as events with no commands.
 
 ```
+rmmz tileset icons --out art/icons.png       the icon sheet with every iconIndex labelled (for items, skills, states)
 rmmz tileset chars --grep light              what is available, with frame sizes
 rmmz tileset chars "!$Neon_Sign" --out art/lights.png     labelled contact sheet
 ```
@@ -348,4 +349,5 @@ rmmz map paint ...                       single tiles and rectangles (maps-and-t
 - `map copy` is the stamp tool: reuse a room, a shop counter or a street corner from
   another map with the same tileset, then adapt it.
 - `map check` uses tileset flags and solid events. Projects with pixel-movement or
-  collision-map plugins decide collision elsewhere; say so and verify in a playtest.
+  collision-map plugins decide collision elsewhere: use `rmmz map check <id> --runtime`,
+  which asks the running game tile by tile (see `playtest.md`).

@@ -344,7 +344,10 @@ export function validateProject(project, { plugins = true, assets = true } = {})
       continue;
     }
     if (r.kind === "map") {
-      if (!infos[r.id]) add("error", "ref-missing", `Refers to Map #${r.id}, which does not exist.`, site, { where: r.where });
+      if (!infos[r.id]) {
+        if (mapIds.includes(r.id)) add("error", "map-unregistered", `Refers to Map #${r.id}: data/${mapFileName(r.id)}.json exists (so this works in the game), but the map has no MapInfos entry. The editor does not list it and will overwrite the file when a new map gets that id.`, site, { where: r.where });
+        else add("error", "ref-missing", `Refers to Map #${r.id}, which does not exist.`, site, { where: r.where });
+      }
       continue;
     }
     if (r.kind === "switch" || r.kind === "variable") {

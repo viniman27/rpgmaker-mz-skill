@@ -59,6 +59,10 @@ that is what `trace` is for, and stubs only confirm your own assumptions.
 
 ## rmmz playtest
 
+Boots the game, optionally starts a new game and goes somewhere, and reports what a
+tester would hit. Use it after any change that runs: a new plugin, a new map, a
+reordered plugin list.
+
 ## What it reports
 
 - **exception** — an uncaught JavaScript error, with file and line (plugin bugs, script
@@ -117,17 +121,115 @@ appear to succeed but nothing reaches disk. Pass `--allow-save` only when the po
 the test is saving and loading, and tell the user first: with the nwjs runner it writes
 into the project's `save/` folder.
 
+## Scripted runs with `--script`
+
+`rmmz playtest --script steps.json` starts a new game and runs a list of steps in the
+real engine, printing everything that was said and failing on any unmet expectation.
+This is the way to test a quest, a branch of dialogue or a door after changing it.
+
+```json
+[
+  { "transfer": [4, 10, 7], "note": "the smithy" },
+  { "interact": 2 },
+  { "expect": { "text": "looking for my key", "item": { "5": 0 }, "eventPage": [[2, 1]] } },
+  { "set": { "item": { "5": 1 } } },
+  { "interact": 2, "choices": [0] },
+  { "expect": { "item": { "5": 0 }, "gold": 200, "switch": { "12": true }, "eventPage": [[2, 2]] } },
+  { "interact": 2 },
+  { "expect": { "text": "Thanks again", "noText": "looking for" } },
+  { "screenshot": "smithy.png" }
+]
+```
+
+```
+ok    1. transfer — the smithy
+ok    2. interact (page 1)
+        Blacksmith: I'm looking for my key.
+ok    3. expect
+ok    4. set
+ok    5. interact (page 1)
+        Blacksmith: That's it! Will you sell it?
+        choice ["Yes","No"] -> #0 "Yes"
+        Blacksmith: Take this for your trouble.
+ok    6. expect
+...
+PASS
+```
+
+| Step | What it does |
+|---|---|
+| `{ "transfer": [mapId, x, y] }` | Move the player. Whatever autorun events the destination has are played out and transcribed, as a player arriving would see them. `"choices"` answers their choices |
+| `{ "set": {...} }` | Set state directly: `switch`, `variable`, `item`, `weapon`, `armor` (id -> amount held), `gold`, `selfSwitch` `[[mapId, eventId, "A", true]]`, `party` `[actorIds]` |
+| `{ "interact": eventId, "choices": [0, 1], "inputs": [5] }` | **The real test.** Walk to the event the way a player would (onto it, next to it, or across a counter), face it, press OK, then play it out: every message is recorded and confirmed, choices are answered from the list in order (the default choice when the list runs out, `"cancel"` to cancel), number inputs from `inputs`. Fails, saying what it tried, when no reachable spot triggers the event |
+| `{ "talk": eventId, "choices": [...] }` | Start the event's active page directly, wherever the player is, and play it out. Tests the logic only; it passes even when a player could never reach or trigger the event |
+| `{ "commonEvent": id, "choices": [...] }` | Run a common event the same way |
+| `{ "walk": [x, y] }` | Walk to that tile along a route found with the game's own collision (pixel steps under a pixel-movement plugin). Fails when there is no route. Touch events on the way trigger for real and are played out |
+| `{ "press": "ok" }` | One short key tap (about 3 frames): ok, cancel, shift, up, down, left, right, pageup, pagedown. A direction tap moves one step, which is a few pixels under pixel movement; use `walk` / `interact` to get somewhere |
+| `{ "advance": true, "choices": [...] }` | Play out whatever is currently running |
+| `{ "wait": frames }` | Let the game run |
+| `{ "expect": {...} }` | Assert. `switch`, `variable`, `item`, `weapon`, `armor`, `gold`, `map`, `scene`, `position` `[x, y]`, `party`, `selfSwitch` `[[m, e, "A", true]]`, `eventPage` `[[eventId, page]]` (which page is active; 0 = none), `text` / `noText` (substring, or a list, shown or not shown since the previous text expectation), `eval` (a JavaScript expression that must be truthy) |
+| `{ "screenshot": "file.png" }` | Relative to the script file |
+| `{ "eval": "js" }` | Evaluate and print |
+
+Any step may carry a `"note"`. The run stops at the first step that errors (later steps
+would start from an unknown state); failed expectations are reported and the run
+continues. Exit status is 1 on any failure.
+
+Prefer `interact` over `talk`. A quest whose NPC sits on a blocked tile, behind
+furniture or outside a plugin's interaction range passes every `talk` and is still
+unplayable; `interact` is what proves a player can do it. Use `talk` for quick logic
+checks and for events that are meant to be started by other means.
+
+The run begins on the game's start map with a new game. That map's own opening
+autorun is cleared before your first step; if it is triggered again by state (a switch,
+a self switch), set that state in a first `set` step, as the game would have by then.
+
+Write the script from the design, not from the implementation: what the player should
+be able to do and what should be true afterwards. Cover each branch (has the item, has
+not; each choice; the second visit). Keep scripts next to your other working files, not
+in the game folder.
+
+## Real collision: `rmmz map check <id> --runtime`
+
+The static check reads tileset flags. Projects with pixel-movement or collision-map
+plugins decide collision somewhere else entirely, and events block too. `--runtime`
+boots the game, goes to the map and searches from the entry points with the game's own
+collision:
+
+- on a stock engine, `Game_Player.canPass` for every tile and direction;
+- with a pixel-movement plugin (one that provides `canPixelPass`), a flood fill in the
+  plugin's own pixel steps with the player's real collider. (There, `canPass` only
+  tests a step of a few pixels and says yes almost everywhere, so it is not used.)
+
+It reports how many tiles differ from the static view; when that is not zero the game
+decides collision differently and this is the view to trust. Reaching a tile next to an
+event does not prove the event can be triggered from there (interaction ranges and
+plugin colliders differ): that is what the `interact` step is for.
+
+## Measuring text: `rmmz text check`
+
+Boots the game and measures every Show Text line with the game's own message window,
+font, face offset and message plugins, then lists the lines that are wider than the
+text area and the messages longer than four lines. `--map 3,4` limits it. Control
+codes are evaluated with new-game values, so a line with `\V[n]` or `\N[n]` is measured
+with whatever those hold at the start; leave margin for long names and large numbers.
+
 ## Scripted checks with `--eval`
 
 The expression runs in the game page after the earlier steps, so every engine global is
 available. Return something JSON-serialisable.
 
+Quote it with **single quotes**: engine globals start with `$`, and inside double quotes
+bash and PowerShell both replace `$gameMap` with an empty variable before the tool sees
+it (the symptom is `SyntaxError: Unexpected token '.'`). For anything longer than a
+line, use `--eval-file`.
+
 ```
-rmmz playtest --new-game --eval "({ map: $gameMap.mapId(), party: $gameParty.members().map(a => a.name()), gold: $gameParty.gold() })"
+rmmz playtest --new-game --eval '({ map: $gameMap.mapId(), party: $gameParty.members().map(a => a.name()), gold: $gameParty.gold() })'
 
-rmmz playtest --map 4,12,8 --eval "$gameMap.event(3).start(); new Promise(r => setTimeout(() => r($gameMessage.allText()), 500))"
+rmmz playtest --map 4,12,8 --eval '$gameMap.event(3).start(); new Promise(r => setTimeout(() => r($gameMessage.allText()), 500))'
 
-rmmz playtest --new-game --eval "PluginManager.callCommand($gameMap._interpreter, 'QuestLog', 'add', {questId:'1'}); $gameSystem._quests"
+rmmz playtest --new-game --eval 'PluginManager.callCommand($gameMap._interpreter, "QuestLog", "add", {questId:"1"}); $gameSystem._quests'
 
 rmmz playtest --new-game --eval-file check.js --json
 ```

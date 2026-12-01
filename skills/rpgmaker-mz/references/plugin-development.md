@@ -34,7 +34,7 @@ rmmz plugin new QuestLog --desc "Quest journal." --author "You" \
 ... write the code ...
 rmmz plugin lint QuestLog
 rmmz plugin set QuestLog maxActive=8
-rmmz playtest --new-game --eval "PluginManager.callCommand($gameMap._interpreter, 'QuestLog', 'add', {questId: '1', silent: 'false'}); $gameSystem.questLog()"
+rmmz playtest --new-game --eval 'PluginManager.callCommand($gameMap._interpreter, "QuestLog", "add", {questId: "1", silent: "false"}); $gameSystem.questLog()'
 ```
 
 `plugin new` takes `--param name:type=default` and
@@ -349,7 +349,12 @@ Many plugin suites document a required order (tiers); respect it and re-run
   `$gameTemp.isPlaytest()` is true there; guard debug-only code with it.
 - A plugin that fails to load stops the game at boot with "Failed to load: js/plugins/X.js";
   a plugin whose top level throws shows the error and the file in the console.
-- To see who else touches a method: `grep -n "Scene_Map.prototype.start" js/plugins/*.js`.
+- To see who else touches a method: `grep -n "Scene_Map.prototype.start" js/plugins/*.js`,
+  or `rmmz plugin conflicts --all` for the whole picture: which engine methods each
+  enabled plugin aliases or replaces outright, and where a replacement comes after
+  another plugin's change and therefore discards it. Plugins of one suite often replace
+  each other's methods on purpose; a conflict between unrelated plugins is the one to
+  act on (move the replacing plugin earlier, or alias instead of replacing if it is yours).
 
 ## Porting from MV
 

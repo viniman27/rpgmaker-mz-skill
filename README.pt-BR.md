@@ -88,6 +88,16 @@ projetos e conversas em português.
 - Checagem de alcance a partir das entradas, cópia de trechos entre mapas, definição de
   passabilidade.
 
+**Visões do projeto inteiro**
+- `rmmz world`: o grafo de conexões entre mapas, com mapas inalcançáveis, becos sem
+  saída, ligações de mão única e teleportes quebrados.
+- `rmmz diff`: diff legível de eventos, linhas do banco, tiles e configurações de mapa
+  contra um commit do git ou um backup.
+- `rmmz plugin conflicts`: métodos do motor que um plugin substitui depois de outro tê-los alterado.
+- `rmmz fix`: corrige os achados que têm uma única resposta certa.
+- A gravação é recusada quando o arquivo mudou no disco depois de lido (o editor salvou
+  no meio), para nenhum dos lados perder trabalho em silêncio.
+
 **Plugins**
 - Gera o esqueleto de um plugin MZ com cabeçalho de anotações correto, leitura de
   parâmetros e registro de comandos.
@@ -100,6 +110,12 @@ projetos e conversas em português.
 - `rmmz trace` simula um evento contra um estado que você descreve (switches, variáveis,
   itens, escolhas) e mostra o que ele diz e altera, inclusive qual página fica ativa
   depois. Não precisa do motor.
+- `rmmz playtest --script` roda uma sessão roteirizada no motor real: define estado, fala
+  com eventos, responde escolhas, anda e confere switches, variáveis, itens, página
+  ativa do evento e o texto exibido. Mostra a transcrição completa.
+- `rmmz map check --runtime` pergunta ao jogo rodando quais tiles são passáveis, o que
+  cobre plugins de movimento por pixel e mapa de colisão; `rmmz text check` mede cada
+  linha de mensagem com a fonte e a janela do próprio jogo.
 - `rmmz playtest` sobe o jogo de verdade pelo NW.js que acompanha o RPG Maker MZ, ou por um navegador
   da família Chromium em modo headless, e se conecta pelo protocolo DevTools.
 - Inicia novo jogo, pula para um mapa, percorre todos os mapas com capturas de tela,
@@ -186,11 +202,11 @@ mostra a missão atual na tela do mapa". A skill ensina o agente a usar as ferra
 Leitura   info · validate · map list|show|tile|render|check · tileset list|sheet|chars ·
           event list|show · ce list|show ·
           troop list|show · db list|get · switch|variable list · refs · find · assets ·
-          plugin list|info|params|lint
+          world · diff · plugin list|info|params|lint|conflicts
 Alteração switch|variable new|name · db add|set · map new|resize|paint|build|copy|shadows ·
           tileset add|flag ·
           event add|move|copy|delete · text export|import ·
-          plugin new|add|remove|enable|disable|move|set · run · restore
+          plugin new|add|remove|enable|disable|move|set · run · fix · restore
 Teste     trace · playtest
 ```
 

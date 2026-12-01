@@ -17,7 +17,7 @@ import * as builder from "./lib/builder.mjs";
 
 const BOOLEAN_FLAGS = new Set([
   "json", "dry-run", "force", "info", "no-assets", "no-plugins", "help", "enable", "first", "last", "create",
-  "new-game", "tour", "advance", "headed", "all", "unused", "regions", "no-backup", "strict", "version", "allow-save", "regex", "raw", "grid", "passability", "no-events", "no-labels", "no-grid",
+  "new-game", "tour", "advance", "headed", "all", "unused", "regions", "no-backup", "strict", "version", "allow-save", "regex", "raw", "grid", "passability", "no-events", "no-labels", "no-grid", "overwrite-newer", "runtime", "database",
 ]);
 
 function parseArgs(argv) {
@@ -38,6 +38,8 @@ function parseArgs(argv) {
         key = key.slice(0, eq);
       } else if (BOOLEAN_FLAGS.has(key)) {
         value = true;
+      } else if (key === "backup" && (argv[i + 1] === undefined || argv[i + 1].startsWith("--"))) {
+        value = true; // `diff --backup` alone means the latest backup
       } else {
         value = argv[++i];
         if (value === undefined) throw new RmmzError(`Option --${key} needs a value.`);
@@ -113,7 +115,7 @@ function commit(project, flags) {
     );
   }
   const preview = flags["dry-run"] ? changedLists(project, dirtyLists) : [];
-  const res = project.save({ dryRun: !!flags["dry-run"], backup: !flags["no-backup"] });
+  const res = project.save({ dryRun: !!flags["dry-run"], backup: !flags["no-backup"], force: !!flags["overwrite-newer"] });
   if (flags.json) return flags["dry-run"] ? { ...res, changedLists: preview.map(p => ({ label: p.label, status: p.status })) } : res;
   for (const p of preview) {
     out(`--- ${p.status}: ${p.label}`);
@@ -145,7 +147,7 @@ function knownCodes() {
 
 const commands = {};
 
-commands.info = (project, { flags }) => {
+commands.info = async (project, { flags }) => {
   const sys = project.system;
   const infos = project.mapInfos();
   let events = 0;
@@ -175,6 +177,9 @@ commands.info = (project, { flags }) => {
     editorRunning: editorIsRunning(),
     runnable: ["index.html", "js/main.js", "js/rmmz_core.js"].every(f => fs.existsSync(project.path(f))),
   };
+  const { engineDrift, movementPlugins } = await import("./lib/analysis.mjs");
+  data.engineCommands = engineDrift(project);
+  data.movementPlugins = movementPlugins(project);
   if (flags.json) return data;
   out(`${data.title || "(untitled)"} — RPG Maker ${data.engine}${data.coreVersion ? ` corescript ${data.coreVersion}` : ""}`);
   out(`Root: ${data.root}`);
@@ -183,6 +188,9 @@ commands.info = (project, { flags }) => {
   out(`Maps ${data.maps} (${data.mapEvents} events) | switches ${data.switches} | variables ${data.variables}`);
   out("Database: " + Object.entries(db).map(([k, v]) => `${k} ${v ?? "?"}`).join(", "));
   out(`Plugins: ${data.plugins.enabled} enabled, ${data.plugins.disabled} disabled`);
+  if (data.engineCommands && data.engineCommands.unknownToTool.length) out(`NOTE: this corescript implements event command code(s) ${data.engineCommands.unknownToTool.join(", ")} that this tool does not know. They are preserved untouched and shown as "Unknown command"; read Game_Interpreter.prototype.commandNNN in js/rmmz_objects.js for their parameters.`);
+  if (data.engineCommands && data.engineCommands.missingInEngine.length) out(`NOTE: this corescript (${data.engineCommands.version}) does not implement event command code(s) ${data.engineCommands.missingInEngine.join(", ")}; they exist in newer versions and do nothing here.`);
+  if (data.movementPlugins.length) out(`NOTE: ${data.movementPlugins.join(", ")} replace${data.movementPlugins.length === 1 ? "s" : ""} the engine's movement/collision. Tileset passability (\`map show\`, \`map check\`) is not what the player experiences: use \`map check --runtime\`, copy the notetags existing events use for colliders, and prove new events with a scripted \`interact\` step.`);
   if (!data.runnable) out("NOTE: index.html or the engine scripts (js/rmmz_*.js) are missing, so this copy cannot be playtested. Use `rmmz trace` to check event logic, and report runtime behaviour as unverified.");
   if (data.engine !== "MZ") out("NOTE: this is not an MZ project. Read-only commands mostly work on MV; plugin tooling and playtest assume MZ.");
   if (data.editorRunning) out("NOTE: the RPG Maker editor is running — see `rmmz help` on editing while it is open.");
@@ -246,7 +254,7 @@ function namesCommand(kind) {
         const note = r.outOfRange ? "  OUT OF RANGE" : !r.reads && !r.writes ? "  (unused)" : r.reads && !r.writes ? "  (never written)" : "";
         out(`#${String(r.id).padStart(4, "0")} ${JSON.stringify(r.name).padEnd(34)} read ${r.reads} / write ${r.writes}${note}`);
       }
-      out(`${shown.length} shown of ${rows.length} defined. Free ids are allocated with \`rmmz ${kind} new <name>\`.`);
+      out(`${shown.length} shown of ${rows.length} defined. Free ids are allocated with \`rmmz ${kind} new <name> [--from <minimum id>]\`; look at how the existing ids are grouped before picking a range.`);
       return;
     }
     if (sub === "name") {
@@ -256,7 +264,8 @@ function namesCommand(kind) {
       return flags.json ? { id, name: pos[2], ...res } : undefined;
     }
     if (sub === "new") {
-      const ids = pos.slice(1).map(name => ({ name, id: ops.allocate(project, kind, name) }));
+      const min = flags.from ? int(flags.from, "--from") : 1;
+      const ids = pos.slice(1).map(name => ({ name, id: ops.allocate(project, kind, name, { min }) }));
       if (!ids.length) throw new RmmzError(`Give at least one name: rmmz ${kind} new <name> [<name> ...]`);
       const res = commit(project, flags);
       if (flags.json) return { allocated: ids, ...res };
@@ -271,6 +280,29 @@ commands.variable = namesCommand("variable");
 
 commands.db = (project, { pos, flags }) => {
   const sub = need(pos[0], "subcommand (list, get, set, add)");
+  if (String(pos[1]).toLowerCase() === "system") {
+    const sys = project.system;
+    if (sub === "get") {
+      const value = pos[2] ? ops.getPath(sys, pos[2]) : Object.fromEntries(Object.entries(sys).map(([k, v]) => [k, Array.isArray(v) ? `[${v.length} entries]` : v && typeof v === "object" ? "{...}" : v]));
+      if (flags.json) return value;
+      out(typeof value === "object" ? JSON.stringify(value, null, 2) : String(value));
+      return;
+    }
+    if (sub === "set") {
+      const changes = [];
+      for (const a of pos.slice(2)) {
+        const eq = a.indexOf("=");
+        if (eq < 1) throw new RmmzError(`Expected field=value, got "${a}".`);
+        changes.push({ field: a.slice(0, eq), before: ops.setPath(sys, a.slice(0, eq), ops.parseValue(a.slice(eq + 1)), { create: !!flags.create }), after: ops.parseValue(a.slice(eq + 1)) });
+      }
+      if (!changes.length) throw new RmmzError("Nothing to set. Usage: rmmz db set system field=value ...");
+      const res = commit(project, flags);
+      if (flags.json) return { changes, ...res };
+      for (const c of changes) out(`  ${c.field}: ${JSON.stringify(c.before)} -> ${JSON.stringify(c.after)}`);
+      return;
+    }
+    throw new RmmzError("System.json supports: rmmz db get system [field.path] and rmmz db set system field=value.");
+  }
   const kind = normalizeKind(need(pos[1], "kind"));
   if (kind === "switch" || kind === "variable" || kind === "map") throw new RmmzError(`Use \`rmmz ${kind}\` for ${kind} operations.`);
   if (sub === "list") {
@@ -396,17 +428,48 @@ commands.map = async (project, { pos, flags }) => {
   const map = project.map(mapId);
   if (sub === "check") {
     const design = await import("./lib/design.mjs");
-    const r = design.reachability(project, mapId, flags.from ? { from: xy(flags.from, "--from") } : {});
+    const opts = flags.from ? { from: xy(flags.from, "--from") } : {};
+    let staticGrid = null;
+    if (flags.runtime) {
+      const { Session } = await import("./lib/playtest.mjs");
+      const { runtimePassability } = await import("./lib/runtime.mjs");
+      const st = design.reachability(project, mapId, opts);
+      staticGrid = st.grid;
+      const seeds = st.starts.filter(s => maps.inBounds(map, s.x, s.y)).map(s => [s.x, s.y]);
+      if (!seeds.length) throw new RmmzError(`No entry point is known for map #${mapId} (it is not the start map and no transfer leads to it). Pass --from x,y.`);
+      if (!opts.from) opts.from = seeds[0];
+      opts.seeds = seeds;
+      const session = await Session.start(project, { runner: flags.runner, nwjs: flags.nwjs, browser: flags.browser });
+      try {
+        await session.waitBoot();
+        await session.newGame();
+        await session.eval("try { $gameMessage.clear(); $gameMap._interpreter.clear(); } catch (e) {} true", { awaitPromise: false });
+        const entry = opts.from || [0, 0];
+        await session.transfer(mapId, entry[0], entry[1]);
+        await session.waitFrames(flags.settle ? int(flags.settle, "--settle") : 45);
+        opts.runtime = await runtimePassability(session, opts.seeds);
+      } finally {
+        await session.close();
+      }
+      if (session.errors.length) for (const e of session.errors) out(`ERROR [${e.type}] ${e.message}`);
+    }
+    const r = design.reachability(project, mapId, opts);
+    if (staticGrid) r.differsFromStatic = r.grid.reduce((n, row, y) => n + [...row].filter((c, x) => (c === ".") !== (staticGrid[y][x] === ".")).length, 0);
     if (flags.json) return r;
-    out(`Map #${mapId}: ${r.reached} tile(s) reachable of ${r.walkable} walkable.`);
+    out(r.source === "runtime-pixel"
+      ? `Map #${mapId}: ${r.reached} tile(s) reachable on foot (flooded in the running game with the player's own collider, in the pixel-movement plugin's ${opts.runtime.step}px steps).`
+      : `Map #${mapId}: ${r.reached} tile(s) reachable of ${r.walkable} walkable${flags.runtime ? " (asked the running game tile by tile)" : ""}.`);
+    if (staticGrid) out(r.differsFromStatic ? `${r.differsFromStatic} tile(s) differ from the static (tileset flag) view: the game decides collision differently here, trust this view.` : "Same result as the static (tileset flag) view.");
     if (!r.starts.length) out("No entry point known (not the start map and no transfer leads here). Pass --from x,y.");
     for (const s of r.starts) out(`  entry (${s.x},${s.y}) — ${s.why}`);
     for (const s of r.invalidStarts) out(`  ERROR entry (${s.x},${s.y}) is outside the map — ${s.why}`);
     out(r.grid.map((row, y) => String(y).padStart(3) + " " + row).join("\n"));
-    out("Legend: . reachable  # blocked  ? walkable but unreachable  E solid event  (blank) no tile");
+    out(r.source === "runtime-pixel" ? "Legend: . reachable  # not reachable  E solid event" : "Legend: . reachable  # blocked  ? walkable but unreachable  E solid event  (blank) no tile");
     for (const e of r.events) if (!e.reachable) out(`  UNREACHABLE event #${e.id} "${e.name}" (${e.x},${e.y}) [${e.kind}]`);
     if (!r.unreachable.length && r.starts.length) out("Every interactive event can be reached.");
-    out("Based on tileset passability and solid events. Plugins that replace collision (pixel movement, collision maps) are not modelled.");
+    out(flags.runtime
+      ? "Whether an event can be triggered from where the player ends up is a separate question (interaction ranges, plugin colliders): prove it with a scripted `interact` step (rmmz playtest --script)."
+      : "Based on tileset passability and solid events. Plugins that replace collision (pixel movement, collision maps) are not modelled; add --runtime to ask the running game instead.");
     process.exitCode = r.unreachable.length || r.invalidStarts.length ? 1 : 0;
     return;
   }
@@ -569,6 +632,39 @@ commands.tileset = async (project, { pos, flags }) => {
     for (const m of cat.missing) out(`  MISSING ${m}`);
     out("Label colours: green walkable, red blocked, yellow star (drawn above characters), orange partly blocked.");
     out("Layers: A sheets go on layer 1 (ground) or 2 (ground overlay); B-E tiles go on layers 3-4.");
+    return;
+  }
+  if (sub === "icons") {
+    const file = need(flags.out, "--out <file.png>");
+    const src = project.path("img", "system", "IconSet.png");
+    if (!fs.existsSync(src)) throw new RmmzError("img/system/IconSet.png does not exist.");
+    const sheet = png.readPng(src);
+    const size = project.system.iconSize || 32;
+    const cols = Math.floor(sheet.width / size);
+    const total = cols * Math.floor(sheet.height / size);
+    const from = flags.from ? int(flags.from, "--from") : 0;
+    const count = Math.min(flags.count ? int(flags.count, "--count") : 320, total - from);
+    const scale = 2;
+    const cw = size * scale + 6;
+    const ch = size * scale + 16;
+    const perRow = 16;
+    const img = new png.Image(perRow * cw + 2, Math.ceil(count / perRow) * ch + 2);
+    img.fill(0, 0, img.width, img.height, [58, 60, 78, 255]);
+    let shown = 0;
+    for (let n = 0; n < count; n++) {
+      const i = from + n;
+      const icon = new png.Image(size, size);
+      icon.blit(sheet, (i % cols) * size, Math.floor(i / cols) * size, size, size, 0, 0);
+      if (icon.isEmpty(0, 0, size, size)) continue;
+      const x = (n % perRow) * cw + 4;
+      const y = Math.floor(n / perRow) * ch + 2;
+      img.blit(icon.scaled(scale), 0, 0, size * scale, size * scale, x, y);
+      img.text(String(i), x, y + size * scale + 3, [255, 255, 255, 255], 2, null);
+      shown++;
+    }
+    png.writePng(file, img);
+    if (flags.json) return { file, from, count, total, shown };
+    out(`${file}: icons ${from}-${from + count - 1} of ${total} (${shown} non-empty), each labelled with its iconIndex.${from + count < total ? ` More: --from ${from + count}.` : ""}`);
     return;
   }
   if (sub === "preview") {
@@ -832,6 +928,62 @@ commands.trace = async (project, { pos, flags }) => {
   out("This is a static simulation of flow and state. Timing, movement, plugins and anything visual need a real playtest.");
 };
 
+commands.world = async (project, { flags }) => {
+  const { worldGraph } = await import("./lib/analysis.mjs");
+  const g = worldGraph(project);
+  if (flags.json) return g;
+  const name = id => project.label("map", id);
+  out(`Start: ${name(g.start)}. ${g.maps.length} map(s), ${g.edges.length} connection(s).`);
+  for (const m of g.maps) {
+    const outs = g.edges.filter(e => e.from === m.id && e.to !== m.id).map(e => `#${e.to}${e.count > 1 ? ` x${e.count}` : ""}`);
+    out(`${m.reachable ? " " : "!"} #${String(m.id).padStart(3, "0")} ${m.name}  ->  ${outs.join(", ") || "(no exits)"}`);
+  }
+  if (g.unreachable.length) out(`\nNot reachable from the start by transfers: ${g.unreachable.map(name).join(", ")}`);
+  if (g.deadEnds.length) out(`Dead ends (no transfer out): ${g.deadEnds.map(name).join(", ")}`);
+  if (g.oneWay.length) out(`One-way links (no transfer back): ${g.oneWay.map(e => `#${e.from} -> #${e.to}`).join(", ")}`);
+  for (const e of g.broken) out(e.fileExists
+    ? `UNREGISTERED: ${e.sites[0].site} transfers to map #${e.to}: data/Map${String(e.to).padStart(3, "0")}.json exists and the transfer works in the game, but the map is not in MapInfos, so the editor does not list it and may reuse its id.`
+    : `BROKEN: ${e.sites[0].site} transfers to map #${e.to}, which does not exist.`);
+  if (g.viaCommonEvent.length) out(`Transfers inside common events (source map unknown): ${g.viaCommonEvent.map(v => `${v.site} -> #${v.to}`).join("; ")}`);
+  if (g.dynamic.length) out(`${g.dynamic.length} transfer(s) take their destination from variables and are not in the graph (first: ${g.dynamic[0].site}).`);
+  out("Maps marked ! are unreachable in this graph. Script calls and plugin commands that move the player are not seen.");
+};
+
+commands.diff = async (project, { pos, flags }) => {
+  const a = await import("./lib/analysis.mjs");
+  let reader;
+  let names;
+  let against;
+  if (flags.backup || flags.since) {
+    const b = a.backupReader(project, flags.since || (flags.backup === true ? "latest" : flags.backup), { since: !!flags.since });
+    names = b.names;
+    reader = name => b.reader(name) ?? null;
+    against = flags.since ? `the state before backup ${b.name} (everything rmmz changed since then)` : `backup ${b.name}`;
+  } else {
+    const ref = pos[0] || "HEAD";
+    reader = a.gitReader(project, ref);
+    names = a.dataFileNames(project);
+    against = ref;
+  }
+  const sections = a.diffData(project, names, reader);
+  if (flags.json) return { against, sections };
+  if (!sections.length) out(`No differences in data files against ${against}.`);
+  for (const s of sections) {
+    out(s.file);
+    for (const l of s.lines) out("  " + l);
+  }
+  if (sections.length) out(`\n${sections.length} data file(s) differ from ${against}.`);
+};
+
+commands.fix = async (project, { flags }) => {
+  const { autoFix } = await import("./lib/analysis.mjs");
+  const done = autoFix(project);
+  const res = done.length ? commit(project, { ...flags, json: true }) : { written: [] };
+  if (flags.json) return { fixed: done, ...res };
+  for (const d of done) out("fixed: " + d);
+  out(done.length ? `${done.length} repair(s)${flags["dry-run"] ? " would be made" : " made"} in ${res.written.join(", ")}. Run \`rmmz validate\` for what is left: everything else needs a decision.` : "Nothing to repair automatically. `rmmz validate` lists findings that need a decision.");
+};
+
 commands.find = (project, { pos, flags }) => {
   const needle = need(pos[0], "text to search for");
   let re = null;
@@ -885,11 +1037,11 @@ commands.find = (project, { pos, flags }) => {
   out(`${hits.length} match(es).`);
 };
 
-commands.text = (project, { pos, flags }) => {
+commands.text = async (project, { pos, flags }) => {
   const sub = need(pos[0], "subcommand (export, import)");
   if (sub === "export") {
     const mapsFilter = flags.map ? list(flags.map).flatMap(s => String(s).split(",")).map(n => int(n, "--map")) : undefined;
-    const entries = ops.exportText(project, { maps: mapsFilter }).map(e => ({ ...e, original: e.text }));
+    const entries = [...ops.exportText(project, { maps: mapsFilter }), ...(flags.database ? ops.exportDatabaseText(project) : [])].map(e => ({ ...e, original: e.text }));
     const json = JSON.stringify(entries, null, 2);
     if (flags.out) {
       fs.writeFileSync(flags.out, json + "\n", "utf8");
@@ -916,10 +1068,42 @@ commands.text = (project, { pos, flags }) => {
     if (r.missing.length) out(`Not found (the list was edited since the export):\n  ${r.missing.join("\n  ")}`);
     return;
   }
-  throw new RmmzError(`Unknown text subcommand "${sub}". Use: export, import.`);
+  if (sub === "check") {
+    const mapsFilter = flags.map ? list(flags.map).flatMap(s => String(s).split(",")).map(n => int(n, "--map")) : undefined;
+    const entries = [];
+    for (const entry of project.lists()) {
+      if (mapsFilter && !(entry.where.mapId !== undefined && mapsFilter.includes(entry.where.mapId))) continue;
+      (entry.list || []).forEach((c, i) => {
+        if (c.code !== 101) return;
+        const lines = [];
+        for (let j = i + 1; j < entry.list.length && entry.list[j].code === 401; j++) lines.push(entry.list[j].parameters[0]);
+        entries.push({ id: `${entry.label} @${i}`, text: lines.join("\n"), face: !!c.parameters[0], lines: lines.length });
+      });
+    }
+    const tall = entries.filter(e => e.lines > 4).map(e => ({ id: e.id, lines: e.lines }));
+    const { Session } = await import("./lib/playtest.mjs");
+    const { measureText } = await import("./lib/runtime.mjs");
+    const session = await Session.start(project, { runner: flags.runner, nwjs: flags.nwjs, browser: flags.browser });
+    let wide = [];
+    try {
+      await session.waitBoot();
+      await session.newGame();
+      await session.waitFrames(10);
+      wide = await measureText(session, entries);
+    } finally {
+      await session.close();
+    }
+    process.exitCode = wide.length ? 1 : 0;
+    if (flags.json) return { messages: entries.length, tooWide: wide, moreThanFourLines: tall };
+    for (const w of wide) out(`WIDE  ${w.id} line ${w.line}: ${w.width}px of ${w.max}px — ${w.text}`);
+    for (const t of tall) out(`TALL  ${t.id}: ${t.lines} lines in one message (the window shows 4 at a time)`);
+    out(`${entries.length} message(s) measured in the running game with its own font and message window: ${wide.length} line(s) too wide, ${tall.length} message(s) over 4 lines.`);
+    return;
+  }
+  throw new RmmzError(`Unknown text subcommand "${sub}". Use: export, import, check.`);
 };
 
-commands.plugin = (project, { pos, flags, standalone }) => {
+commands.plugin = async (project, { pos, flags, standalone }) => {
   const sub = pos[0] || "list";
   if (sub === "lint") {
     const targets = pos.slice(1);
@@ -977,6 +1161,22 @@ commands.plugin = (project, { pos, flags, standalone }) => {
     return;
   }
   if (standalone) throw new RmmzError("This plugin subcommand needs a project.");
+  if (sub === "conflicts") {
+    const { pluginConflicts } = await import("./lib/analysis.mjs");
+    const r = pluginConflicts(project);
+    if (flags.json) return r;
+    if (!r.engineMethods) out("The engine scripts (js/rmmz_*.js) are not present, so engine methods cannot be identified.");
+    for (const c of r.conflicts) out(`CONFLICT ${c.method}: ${c.by} replaces it outright (line ${c.line}), discarding the changes of ${c.discards.join(", ")}.`);
+    if (!r.conflicts.length) out("No plugin replaces a method that an earlier plugin had already changed.");
+    if (flags.all) {
+      for (const o of r.overwrites) out(`overwrite ${o.method} by ${o.plugin} (line ${o.line})`);
+      for (const s of r.shared) out(`shared    ${s.method}: ${s.plugins.join(" -> ")}`);
+    } else out(`${r.overwrites.length} outright replacement(s) of engine methods and ${r.shared.length} method(s) touched by more than one plugin (list them with --all).`);
+    if (r.skipped.length) out(`Not analysed (obfuscated): ${r.skipped.join(", ")}`);
+    out("Heuristic: an alias is recognised when the plugin stores or calls the original before reassigning it. A conflict means load order matters; moving the replacing plugin earlier usually fixes it.");
+    process.exitCode = r.conflicts.length ? 1 : 0;
+    return;
+  }
   const pl = project.plugins;
   if (sub === "list") {
     const rows = pl.map((p, i) => {
@@ -1163,6 +1363,48 @@ commands.playtest = async (project, { flags }) => {
     screenshot: flags.screenshot, shotsDir: flags.shots, allowSave: !!flags["allow-save"],
   };
   for (const k of Object.keys(opts)) if (opts[k] === undefined) delete opts[k];
+  if (flags.script) {
+    const file = path.resolve(flags.script);
+    let steps;
+    try {
+      steps = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    } catch (e) {
+      throw new RmmzError(`Cannot read script ${file}: ${e.message}`);
+    }
+    if (!Array.isArray(steps)) steps = steps.steps;
+    if (!Array.isArray(steps)) throw new RmmzError("A playtest script is a JSON array of steps (see references/playtest.md).");
+    const { Session } = await import("./lib/playtest.mjs");
+    const { runScript } = await import("./lib/runtime.mjs");
+    const session = await Session.start(project, opts);
+    let result;
+    try {
+      await session.waitBoot();
+      await session.newGame();
+      await session.eval("try { $gameMessage.clear(); $gameMap._interpreter.clear(); $gameScreen.clearFade(); } catch (e) {} true", { awaitPromise: false });
+      await session.waitFrames(10);
+      result = await runScript(session, steps, { baseDir: path.dirname(file) });
+    } finally {
+      await session.close();
+    }
+    const ok = result.failed === 0 && session.errors.length === 0 && result.completed;
+    process.exitCode = ok ? 0 : 1;
+    if (flags.json) return { ok, ...result, errors: session.errors, warnings: session.warnings };
+    for (const s of result.steps) {
+      out(`${s.ok ? "ok  " : "FAIL"} ${String(s.step).padStart(2)}. ${s.kind}${s.note ? ` — ${s.note}` : ""}${s.page ? ` (page ${s.page})` : ""}${s.result !== undefined ? ` -> ${typeof s.result === "string" ? s.result : JSON.stringify(s.result)}` : ""}`);
+      for (const t of s.transcript || []) {
+        if (t.choices) out(`        choice ${JSON.stringify(t.choices)} -> ${t.picked === "cancel" ? "cancel" : `#${t.picked} ${JSON.stringify(t.label)}${t.default ? " (default)" : ""}`}`);
+        else if (t.text !== undefined) out(`        ${t.speaker ? t.speaker + ": " : ""}${t.text.replace(/\n/g, " / ")}`);
+        else if (t.inputNumber !== undefined) out(`        input number ${t.inputNumber}`);
+        else if (t.scene) out(`        scene changed to ${t.scene}`);
+      }
+      for (const f of s.failed || []) out(`        EXPECTED ${f}`);
+      if (s.error) out(`        ERROR ${s.error}`);
+    }
+    if (!result.completed) out(`Stopped after step ${result.steps.length} of ${steps.length}.`);
+    for (const e of session.errors) out(`ERROR [${e.type}]${e.context ? ` (${e.context})` : ""} ${e.message}`);
+    out(ok ? "PASS" : "FAIL");
+    return;
+  }
   const report = await runPlaytest(project, opts);
   process.exitCode = report.ok ? 0 : 1;
   if (flags.json) return report;
@@ -1297,16 +1539,23 @@ Inspect
   validate [--info] [--no-assets] [--no-plugins] [--only code,...]
   map list | map show <id> [--regions|--mode layer] | map tile <id> <x,y>
   map render <id> --out file.png [--grid --passability --regions --scale 0.5 --no-events --no-labels]
-  map check <id> [--from x,y]            can every event be reached from the entry points?
+  map check <id> [--from x,y] [--runtime]   can every event be reached? --runtime asks the running game (plugin collision)
   tileset list | tileset sheet <id> --out <dir> [--sheet B,C] [--scale 2]     labelled catalog pictures
   tileset preview <id> <tileId>:<w>x<h> ... --out file.png     draw blocks of tiles large (which tiles form one object?)
   tileset chars [--grep text] | tileset chars <name> --out file.png
+  tileset icons --out file.png [--from n --count n]    the icon sheet with every iconIndex labelled
+  db get system [field.path]             read System.json (title, currency unit, terms, type names ...)
   event list <mapId> | event show <mapId> <eventId> [--page n] [--raw]
   ce list [--all] | ce show <id>         common events
   troop list | troop show <id>
   db list <kind> [--grep text] | db get <kind> <id> [field.path]
   switch list [--all|--unused] | variable list [--all|--unused]
   refs <kind> <id> | refs asset <folder/name> | refs plugin <name> [command]
+  world                                  map connection graph: unreachable maps, dead ends, one-way and broken links
+  diff [gitRef] | diff --backup [name] | diff --since <backup>
+                                         readable diff of events, database rows and maps (default: against HEAD;
+                                         --backup = the last write, --since = everything since that backup; backup names: rmmz restore)
+  plugin conflicts [--all]               engine methods replaced by more than one plugin
   trace <mapId> <eventId> | trace ce <id>   simulate an event: flow and state changes, no engine needed
         [--switch 3=on,4=off --var 7=2 --self A --item 2=1 --weapon 1=1 --armor 1=1 --gold 100
          --choice 0,1,cancel --input 5 --battle win|escape|lose --party 1,2 --page n --times 2]
@@ -1316,7 +1565,7 @@ Inspect
   plugin lint [name|file ...] [--all] [--info]
 
 Change (all accept --dry-run; every write is backed up under .rmmz-backups/)
-  switch new <name>... | switch name <id> <name>      (same for variable)
+  switch new <name>... [--from <minimum id>] | switch name <id> <name>      (same for variable)
   db add <kind> [--from id] [field=value ...] | db set <kind> <id> field=value ... [--create]
   map new --name N [--width 17 --height 13 --tileset 1 --parent id --fill tileId]
   map resize <id> <w> <h> [--offset dx,dy] | map paint <id> <1-4|shadow|region> <x0,y0> <x1,y1> <tileId>
@@ -1326,11 +1575,13 @@ Change (all accept --dry-run; every write is backed up under .rmmz-backups/)
   tileset flag <id> pass|block|star|counter|bush|ladder|damage|terrain=N <ids e.g. 34-39,2816>
   event add <mapId> --at x,y [--name N --image File,index --trigger action --text "..." --speaker S]
   event move <mapId> <eventId> <x,y> | event copy <mapId> <eventId> <x,y> [--to-map id] | event delete <mapId> <eventId>
-  text export [--out file] [--map ids] | text import <file> [--force]
+  text export [--out file] [--map ids] [--database] | text import <file> [--force]
+  text check [--map ids]                 measure every message line in the running game; reports lines too wide
   plugin new <Name> [--desc D --author A --param name:type=default --command "name(arg:type,...)" --base P --enable]
   plugin add <name> [--first|--before P|--after P] | plugin remove|enable|disable <name>
   plugin move <name> --first|--last|--before P|--after P | plugin set <name> param=value ...
   run <script.mjs> [args]                run an edit script (EventBuilder API); see references/event-scripting.md
+  fix                                    repair what has one right answer (ids that differ from their index, missing terminators)
   restore [name|latest]                  list backups, or put one back
 
 Test
@@ -1338,6 +1589,7 @@ Test
            [--advance] [--wait frames] [--eval js | --eval-file f] [--screenshot file.png]
            [--runner auto|nwjs|browser] [--nwjs path] [--browser path] [--headed] [--timeout sec]
            [--allow-save]                 (by default the game cannot write save files during a playtest)
+  playtest --script steps.json           scripted run: transfer, set state, interact with events, choose, walk, expect (references/playtest.md)
 
 Other
   doc commands                           print the generated event-command reference
@@ -1357,7 +1609,7 @@ async function main() {
     out(HELP);
     return;
   }
-  const alias = { var: "variable", variables: "variable", switches: "switch", plugins: "plugin", maps: "map", events: "event", "common-event": "ce", check: "validate", test: "playtest" };
+  const alias = { graph: "world", var: "variable", variables: "variable", switches: "switch", plugins: "plugin", maps: "map", events: "event", "common-event": "ce", check: "validate", test: "playtest" };
   const cmdName = alias[name] || name;
   const fn = commands[cmdName];
   if (!fn) {

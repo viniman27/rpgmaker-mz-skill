@@ -21,6 +21,8 @@ accepts `--json`. Run `rmmz help` for the full list.
 
 1. **Orient.** `rmmz info`, then `rmmz validate`. Know what was already broken before
    you touch anything, so you do not get blamed for it or build on top of it.
+   `rmmz world` shows how the maps connect; `rmmz diff` shows what changed since the
+   last commit.
 2. **Read through the tool, not the raw JSON.** `rmmz map show 3`, `rmmz event show 3 6`,
    `rmmz ce show 1`, `rmmz refs switch 12`, `rmmz find "text"`. The decompiled view is a
    fraction of the size of the JSON, resolves every id to its name, and numbers each
@@ -32,7 +34,10 @@ accepts `--json`. Run `rmmz help` for the full list.
    the project (`rmmz restore latest` undoes the last one).
 4. **Verify.** `rmmz validate` again. Then check behaviour: `rmmz trace` simulates an
    event's flow and state changes for a given situation, and `rmmz playtest` runs the
-   real game. A list can be structurally perfect and still do the wrong thing.
+   real game, including scripted runs (`--script`) that walk up to events, use them,
+   pick choices and assert the resulting state. A list can be structurally perfect and still do the
+   wrong thing. `rmmz diff` is the last look before reporting: it shows exactly what
+   your edits changed, in readable form.
 5. **Report** what changed, what you verified and how, and what you could not verify.
    If the game could not be run (`rmmz info` says so for data-only copies), say plainly
    that runtime behaviour is untested and list what the user should walk through.
@@ -48,13 +53,16 @@ These are the reasons the tool exists. Keep them in mind even when using it.
   writes all of it back on Save. Edits made on disk while the project is open are lost
   the next time the user saves. `rmmz` warns when the editor is running; tell the user to
   close the project **without saving** and reopen it. Ask before a large batch of edits.
+  The reverse is guarded: if a file changed on disk between `rmmz` reading and writing
+  it, the write is refused; run the command again.
 - **Ids are array indexes.** `$dataItems[5]` is the sixth element, and its `id` must be 5.
   Element 0 is always `null`. Never delete a row or reorder; blank it instead. New rows
   go at the end (`rmmz db add`).
 - **Switch and variable ids are global and unlabelled in the data.** Reusing one that
   another event already uses is the classic invisible bug. Allocate with
   `rmmz switch new <name>` / `rmmz variable new <name>`, which skip every id that is named
-  or referenced anywhere. Use self switches for state that belongs to one event.
+  or referenced anywhere. Projects usually group ids by purpose (`rmmz switch list`):
+  stay out of a group that is not yours with `--from <minimum id>`. Use self switches for state that belongs to one event.
 - **Event lists are indentation-sensitive.** Every block (`If`, `Else`, `When`, `Loop`,
   battle results) holds its body one indent deeper, the body ends with a code-0 command,
   and the block is closed by its own end code. Text and script lines are separate
@@ -72,8 +80,17 @@ These are the reasons the tool exists. Keep them in mind even when using it.
   as `actor1` works in the editor and fails on web, macOS, Linux and mobile builds.
 - **Never change a map's `width`/`height` by hand.** The tile array is addressed through
   them. Use `rmmz map resize`.
+- **A movement plugin changes the rules.** When `rmmz info` says a plugin replaces
+  movement or collision (pixel movement, collision maps), tileset passability is not
+  what the player meets, and an event may need the plugin's own notetags to be
+  triggerable at all (look at the notes of events that already work:
+  `rmmz event list <map>`). Check walking with `rmmz map check --runtime` and prove every
+  new interactive event with a scripted `interact` step.
 
 ## Finding out why a game misbehaves
+
+`rmmz fix` repairs the findings that have exactly one right answer (ids that differ
+from their index, missing list terminators); everything else needs a decision.
 
 Start from the symptom, but let the tool do the searching: `rmmz validate` reports most
 causes of freezes ("autorun-lock"), vanished text ("cont-orphan"), "Method not found"
@@ -150,8 +167,10 @@ Design habits that keep event logic maintainable:
 - Maps, for placing events: `rmmz map show <id>` draws passability with events
   overlaid, so you can pick coordinates that are walkable and free. Tile ids, layers,
   flags, `map new`, `map resize` and `map paint` are in `references/maps-and-tiles.md`.
-- Dialogue passes (proofreading, rewriting, translating): `rmmz text export --out f.json`,
-  edit the `text` fields, `rmmz text import f.json`. Message control codes (`\V[n]`,
+- Dialogue passes (proofreading, rewriting, translating): `rmmz text export --out f.json`
+  (`--database` adds names, descriptions and map names), edit the `text` fields,
+  `rmmz text import f.json`. `rmmz text check` measures every message line in the
+  running game and lists the ones wider than the window. Message control codes (`\V[n]`,
   `\N[n]`, `\C[n]`, `\!`, `\.` ...) are listed in `references/project-anatomy.md`.
 
 ## Designing maps
@@ -166,7 +185,9 @@ You can build maps, including with a tileset the user hands you, but only by loo
    plan.json --render out.png` turns it into tiles with autotile borders and wall
    shadows, and renders the result.
 3. Open the render, fix what is wrong, build again. Then `rmmz map check <id>` for
-   reachability and `rmmz playtest --map <id>,x,y --screenshot` for the real look.
+   reachability (`--runtime` asks the running game, which is the only correct answer
+   when a plugin handles collision) and `rmmz playtest --map <id>,x,y --screenshot`
+   for the real look.
 
 Never report a map as done without having looked at its render. Read
 `references/map-design.md` before the first blueprint: it has the room conventions
@@ -181,6 +202,8 @@ events), and what makes a scene read as designed rather than filled in.
   generates a correct annotation header, parameter parsing and command registration.
 - Check with `rmmz plugin lint <Name>`: syntax, annotation types, `@command` versus
   `registerCommand`, name mismatches, `@base`/`@orderAfter` against the real load order.
+  `rmmz plugin conflicts` lists engine methods that one plugin replaces outright after
+  another plugin changed them, the usual cause of "it broke when I added plugin X".
 - Configure with `rmmz plugin set <name> param=value` and order with `rmmz plugin move`.
   Do not edit `js/plugins.js` by hand, and never edit `js/rmmz_*.js`: put behaviour
   changes in a plugin that aliases the original method.
@@ -200,7 +223,8 @@ rmmz playtest --new-game                   start a new game, land on the start m
 rmmz playtest --map 4,12,8 --screenshot shot.png
 rmmz playtest --tour --shots shots/        visit every map, screenshot each
 rmmz playtest --common-event 3 --advance   run a common event, pressing OK through messages
-rmmz playtest --new-game --eval "$gameVariables.value(7)"
+rmmz playtest --new-game --eval '$gameVariables.value(7)'     (single quotes: $ is the shell's otherwise)
+rmmz playtest --script quest-test.json     scripted: set state, walk up to events and use them, choose, expect
 ```
 
 It uses the NW.js that ships with RPG Maker MZ when it can find it (same runtime as the

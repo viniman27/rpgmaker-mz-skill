@@ -83,6 +83,16 @@ PASS: no errors.
 - Reachability check from the entry points, copy regions between maps, set
   passability flags.
 
+**Project-wide views**
+- `rmmz world`: the map connection graph, with unreachable maps, dead ends, one-way and
+  broken transfers.
+- `rmmz diff`: a readable diff of events, database rows, map tiles and settings against
+  a git commit or a backup.
+- `rmmz plugin conflicts`: engine methods that one plugin replaces after another changed them.
+- `rmmz fix`: repairs the findings that have exactly one right answer.
+- Writes are refused when a file changed on disk after it was read (the editor saved
+  in the meantime), so neither side silently loses work.
+
 **Plugins**
 - Scaffold an MZ plugin with a correct annotation header, parameter parsing and command
   registration.
@@ -95,6 +105,12 @@ PASS: no errors.
 - `rmmz trace` simulates an event against a state you describe (switches, variables,
   items, choices) and prints what it says and changes, including which page is active
   afterwards. No engine needed.
+- `rmmz playtest --script` runs a scripted session in the real engine: set state, talk
+  to events, answer choices, walk, and assert switches, variables, items, active event
+  pages and the text that was shown. It prints the full transcript.
+- `rmmz map check --runtime` asks the running game which tiles are passable, so
+  pixel-movement and collision-map plugins are accounted for; `rmmz text check`
+  measures every message line with the game's own font and message window.
 - `rmmz playtest` boots the real game through the NW.js that ships with RPG Maker MZ, or a headless
   Chromium-family browser, and attaches over the DevTools protocol.
 - Start a new game, jump to a map, tour every map with screenshots, run a common event,
@@ -183,11 +199,11 @@ quest on the map screen". The skill tells the agent how to use the tools.
 Inspect   info · validate · map list|show|tile|render|check · tileset list|sheet|chars ·
           event list|show · ce list|show ·
           troop list|show · db list|get · switch|variable list · refs · find · assets ·
-          plugin list|info|params|lint
+          world · diff · plugin list|info|params|lint|conflicts
 Change    switch|variable new|name · db add|set · map new|resize|paint|build|copy|shadows ·
           tileset add|flag ·
           event add|move|copy|delete · text export|import ·
-          plugin new|add|remove|enable|disable|move|set · run · restore
+          plugin new|add|remove|enable|disable|move|set · run · fix · restore
 Test      trace · playtest
 ```
 

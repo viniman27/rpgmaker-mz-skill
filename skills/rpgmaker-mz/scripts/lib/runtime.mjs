@@ -1,0 +1,508 @@
+// Things only the running game can answer: real passability (whatever plugins do
+// to collision), scripted interaction with assertions, and text measured with the
+// project's own font and message window.
+
+import path from "node:path";
+import { RmmzError } from "./project.mjs";
+
+const clean = text => String(text ?? "").replace(/\x1b\\?[A-Za-z$.|!><^{}]*(\[[^\]]*\])?/g, "").replace(/\x1b/g, "");
+
+// ---- passability ------------------------------------------------------------
+
+// In-page navigation helper, installed once per page. It searches the way the
+// player actually moves: tile by tile with Game_Player.canPass on a stock engine,
+// or in the plugin's own pixel steps when a pixel-movement plugin provides
+// canPixelPass (there, canPass only tests one few-pixel step and says yes to
+// almost every tile, so it cannot be used).
+const NAV = `(() => {
+  if (window.__rmmzNav) return true;
+  const D = { 2: [0, 1], 4: [-1, 0], 6: [1, 0], 8: [0, -1] };
+  const pixel = () => typeof $gamePlayer.canPixelPass === "function";
+  const ts = () => (window.QMovement && Number(QMovement.tileSize)) || $gameMap.tileWidth();
+  const nav = {
+    pixel,
+    step() {
+      if (!pixel()) return 1;
+      let s = Number($gamePlayer.moveTiles ? $gamePlayer.moveTiles() : ts()) || ts();
+      while (($dataMap.width * ts() / s) * ($dataMap.height * ts() / s) > 500000) s *= 2;
+      return s;
+    },
+    here() { const q = $gamePlayer; return pixel() ? [Math.round(q._px), Math.round(q._py)] : [q.x, q.y]; },
+    tileOf(pos) { return pixel() ? [Math.round(pos[0] / ts()), Math.round(pos[1] / ts())] : [pos[0], pos[1]]; },
+    flood(starts, goal) {
+      const q = $gamePlayer;
+      const through = q.isThrough();
+      q.setThrough(false);
+      const s = nav.step();
+      const maxX = pixel() ? ($dataMap.width - 1) * ts() : $dataMap.width - 1;
+      const maxY = pixel() ? ($dataMap.height - 1) * ts() : $dataMap.height - 1;
+      const prev = new Map();
+      const queue = [];
+      for (const st of starts) { const k = st[0] + "," + st[1]; if (!prev.has(k)) { prev.set(k, null); queue.push(st); } }
+      let found = null;
+      for (let head = 0; head < queue.length; head++) {
+        const cur = queue[head];
+        if (goal && goal(cur)) { found = cur; break; }
+        for (const d of [2, 4, 6, 8]) {
+          const nx = cur[0] + D[d][0] * s, ny = cur[1] + D[d][1] * s;
+          if (nx < 0 || ny < 0 || nx > maxX || ny > maxY) continue;
+          const k = nx + "," + ny;
+          if (prev.has(k)) continue;
+          let ok = false;
+          try { ok = pixel() ? q.canPixelPass(cur[0], cur[1], d, s) : q.canPass(cur[0], cur[1], d); } catch (e) { ok = false; }
+          if (!ok) continue;
+          prev.set(k, [cur, d]);
+          queue.push([nx, ny]);
+        }
+      }
+      q.setThrough(through);
+      if (pixel() && q.moveColliders) q.moveColliders(q._px, q._py);
+      return { prev, found, step: s };
+    },
+    reachedTiles(startTiles) {
+      const r = nav.flood(startTiles.map(t => (pixel() ? [t[0] * ts(), t[1] * ts()] : t)));
+      const set = new Set();
+      for (const k of r.prev.keys()) { const t = nav.tileOf(k.split(",").map(Number)); set.add(t[0] + "," + t[1]); }
+      return [...set];
+    },
+    pathTo(goalTiles) {
+      const goals = new Set(goalTiles.map(t => t[0] + "," + t[1]));
+      const r = nav.flood([nav.here()], pos => { const t = nav.tileOf(pos); return goals.has(t[0] + "," + t[1]); });
+      if (!r.found) return null;
+      const dirs = [];
+      for (let cur = r.found; ;) { const pr = r.prev.get(cur[0] + "," + cur[1]); if (!pr) break; dirs.push(pr[1]); cur = pr[0]; }
+      return { dirs: dirs.reverse(), step: r.step, end: nav.tileOf(r.found) };
+    },
+    follow(dirs, step) {
+      return new Promise(resolve => {
+        const q = $gamePlayer;
+        let i = 0, frames = 0;
+        const tick = () => {
+          frames++;
+          if ($gameMessage.isBusy() || $gameMap.isEventRunning() || q.isTransferring() || SceneManager._scene.constructor.name !== "Scene_Map") return resolve("interrupted");
+          if (frames > 60 * 180) return resolve("timeout");
+          if (!q.isMoving() && q.canMove()) {
+            if (i >= dirs.length) return resolve("arrived");
+            const bx = q._realX, by = q._realY;
+            if (pixel()) q.moveStraight(dirs[i], step); else q.moveStraight(dirs[i]);
+            if (!q.isMovementSucceeded() && !q.isMoving() && q._realX === bx && q._realY === by) return resolve("blocked");
+            i++;
+          }
+          requestAnimationFrame(tick);
+        };
+        tick();
+      });
+    },
+    // walk in direction d until something stops the player, then face it
+    approach(d) {
+      return new Promise(resolve => {
+        const q = $gamePlayer;
+        let tries = 0, frames = 0;
+        const tick = () => {
+          frames++;
+          if ($gameMessage.isBusy() || $gameMap.isEventRunning() || q.isTransferring() || frames > 600) return resolve(false);
+          if (!q.isMoving() && q.canMove()) {
+            if (!pixel()) { q.setDirection(d); return resolve(true); }
+            const bx = q._realX, by = q._realY;
+            q.moveStraight(d);
+            if ((!q.isMovementSucceeded() && !q.isMoving() && q._realX === bx && q._realY === by) || ++tries > 40) { q.setDirection(d); return resolve(true); }
+          }
+          requestAnimationFrame(tick);
+        };
+        tick();
+      });
+    },
+    // where a player could stand to trigger an event: on it (non-solid), next to it, or across a counter
+    interactGoals(id) {
+      const e = $gameMap.event(id);
+      if (!e) return null;
+      const ex = Math.round(e.x), ey = Math.round(e.y);
+      const goals = [];
+      if (!e.isNormalPriority()) goals.push({ tile: [ex, ey], dir: 0 });
+      for (const d of [2, 4, 6, 8]) {
+        const ax = ex - D[d][0], ay = ey - D[d][1];
+        goals.push({ tile: [ax, ay], dir: d });
+        if ($gameMap.isCounter(ax, ay)) goals.push({ tile: [ax - D[d][0], ay - D[d][1]], dir: d });
+      }
+      return goals;
+    },
+  };
+  window.__rmmzNav = nav;
+  return true;
+})()`;
+
+/**
+ * Ask the live game where the player can actually go. The session must already be
+ * on the map. `starts` is a list of [x, y] entry tiles.
+ * Stock engine: per-tile, per-direction masks from Game_Player.canPass.
+ * Pixel movement: the set of tiles reached by flooding in the plugin's own steps.
+ */
+export async function runtimePassability(session, starts = []) {
+  await session.eval(NAV, { awaitPromise: false });
+  const json = await session.eval(`(() => {
+    const w = $dataMap.width, h = $dataMap.height, p = $gamePlayer;
+    const events = $gameMap.events().map(e => ({
+      id: e.eventId(), x: Math.round(e.x), y: Math.round(e.y), erased: !!e._erased, page: e._pageIndex,
+      solid: e.isNormalPriority() && !e.isThrough(), trigger: e._trigger,
+      hasCommands: !!(e.list && e.list() && e.list().length > 1), name: e.event().name,
+    }));
+    if (__rmmzNav.pixel()) {
+      const starts = ${JSON.stringify(starts)};
+      const reached = __rmmzNav.reachedTiles(starts.length ? starts : [__rmmzNav.tileOf(__rmmzNav.here())]);
+      return JSON.stringify({ mapId: $gameMap.mapId(), width: w, height: h, pixel: true, step: __rmmzNav.step(), reached, events });
+    }
+    const wasThrough = p.isThrough();
+    p.setThrough(false);
+    const masks = [];
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      let m = 0;
+      try {
+        for (const [d, b] of [[2, 1], [4, 2], [6, 4], [8, 8]]) if (p.canPass(x, y, d)) m |= b;
+      } catch (e) { m = 0; }
+      masks.push(m);
+    }
+    p.setThrough(wasThrough);
+    return JSON.stringify({ mapId: $gameMap.mapId(), width: w, height: h, masks, events });
+  })()`, { awaitPromise: false });
+  return JSON.parse(json);
+}
+
+// ---- scripted playtest ---------------------------------------------------------
+
+const MSG_STATE = `(() => {
+  const m = $gameMessage;
+  const s = SceneManager._scene;
+  const mw = s && s._messageWindow;
+  const cw = mw && mw._choiceListWindow;
+  return JSON.stringify({
+    busy: m.isBusy(), choice: m.isChoice(), text: m.allText(), speaker: m.speakerName ? m.speakerName() : "",
+    choices: m.isChoice() ? m.choices() : null, number: m.isNumberInput(), item: m.isItemChoice(),
+    choiceReady: !!(cw && cw.isOpen() && cw.active), paused: !!(mw && mw.pause),
+    running: $gameMap.isEventRunning(), scene: s ? s.constructor.name : null, mapId: $gameMap.mapId(),
+    transferring: $gamePlayer.isTransferring(),
+  });
+})()`;
+
+async function msgState(session) {
+  return JSON.parse(await session.eval(MSG_STATE, { awaitPromise: false }));
+}
+
+/**
+ * Play out whatever is running: record each message, answer choices from `choices`
+ * (default choice otherwise), until nothing is running. Returns the transcript.
+ */
+async function playOut(session, { choices = [], inputs = [], maxSteps = 300 } = {}) {
+  const transcript = [];
+  let lastText = null;
+  let idle = 0;
+  for (let i = 0; i < maxSteps; i++) {
+    const s = await msgState(session);
+    if (session.errors.some(e => e.type === "error-screen")) break;
+    if (s.scene !== "Scene_Map") {
+      transcript.push({ scene: s.scene });
+      break;
+    }
+    if (s.choice) {
+      if (!s.choiceReady) {
+        await session.waitFrames(4);
+        continue;
+      }
+      const text = clean(s.text);
+      if (text && text !== lastText) transcript.push({ text, speaker: clean(s.speaker) });
+      let pick = choices.length ? choices.shift() : null;
+      const usedDefault = pick === null;
+      if (pick === "cancel") {
+        await session.press("cancel");
+        transcript.push({ choices: s.choices.map(clean), picked: "cancel" });
+      } else {
+        if (pick === null) pick = await session.eval("Math.max(0, $gameMessage.choiceDefaultType())", { awaitPromise: false });
+        if (pick < 0 || pick >= s.choices.length) throw new RmmzError(`Script asked for choice #${pick} but the choices are ${JSON.stringify(s.choices.map(clean))}.`);
+        await session.eval(`(() => { const w = SceneManager._scene._messageWindow._choiceListWindow; w.select(${Number(pick)}); w.processOk(); })()`, { awaitPromise: false });
+        transcript.push({ choices: s.choices.map(clean), picked: pick, label: clean(s.choices[pick]), ...(usedDefault ? { default: true } : {}) });
+      }
+      lastText = null;
+      await session.waitFrames(10);
+      idle = 0;
+      continue;
+    }
+    if (s.number) {
+      const n = inputs.length ? inputs.shift() : 0;
+      await session.eval(`(() => { $gameVariables.setValue($gameMessage.numInputVariableId(), ${Number(n)}); const w = SceneManager._scene._messageWindow._numberInputWindow; w._messageWindow.terminateMessage(); w.updateInputData(); w.deactivate(); w.close(); })()`, { awaitPromise: false });
+      transcript.push({ inputNumber: n });
+      await session.waitFrames(10);
+      continue;
+    }
+    if (s.busy) {
+      const text = clean(s.text);
+      if (text !== lastText) {
+        transcript.push({ text, speaker: clean(s.speaker) });
+        lastText = text;
+      }
+      await session.press("ok");
+      await session.waitFrames(6);
+      idle = 0;
+      continue;
+    }
+    lastText = null;
+    if (s.running || s.transferring) {
+      await session.waitFrames(6);
+      idle = 0;
+      continue;
+    }
+    if (++idle >= 3) break;
+    await session.waitFrames(6);
+  }
+  return transcript;
+}
+
+async function readState(session, spec) {
+  const expr = `(() => {
+    const out = {};
+    const spec = ${JSON.stringify(spec)};
+    if (spec.switch) { out.switch = {}; for (const k of Object.keys(spec.switch)) out.switch[k] = $gameSwitches.value(Number(k)); }
+    if (spec.variable) { out.variable = {}; for (const k of Object.keys(spec.variable)) out.variable[k] = $gameVariables.value(Number(k)); }
+    if (spec.item) { out.item = {}; for (const k of Object.keys(spec.item)) out.item[k] = $gameParty.numItems($dataItems[Number(k)]); }
+    if (spec.weapon) { out.weapon = {}; for (const k of Object.keys(spec.weapon)) out.weapon[k] = $gameParty.numItems($dataWeapons[Number(k)]); }
+    if (spec.armor) { out.armor = {}; for (const k of Object.keys(spec.armor)) out.armor[k] = $gameParty.numItems($dataArmors[Number(k)]); }
+    if (spec.selfSwitch) out.selfSwitch = spec.selfSwitch.map(([m, e, c]) => $gameSelfSwitches.value([m, e, c]));
+    if ("gold" in spec) out.gold = $gameParty.gold();
+    if ("map" in spec) out.map = $gameMap.mapId();
+    if ("scene" in spec) out.scene = SceneManager._scene.constructor.name;
+    if ("position" in spec) out.position = [$gamePlayer.x, $gamePlayer.y];
+    if ("party" in spec) out.party = $gameParty.members().map(a => a.actorId());
+    if ("eventPage" in spec) out.eventPage = spec.eventPage.map(([id]) => { const e = $gameMap.event(id); return e ? e.findProperPageIndex() + 1 : null; });
+    if ("eval" in spec) { try { out.eval = !!eval(spec.eval); } catch (e) { out.eval = "threw: " + e.message; } }
+    return JSON.stringify(out);
+  })()`;
+  return JSON.parse(await session.eval(expr, { awaitPromise: false }));
+}
+
+function compare(spec, actual, transcriptText) {
+  const fails = [];
+  for (const key of ["switch", "variable", "item", "weapon", "armor"]) {
+    for (const [id, want] of Object.entries(spec[key] || {})) {
+      if (actual[key][id] !== want) fails.push(`${key} ${id}: expected ${JSON.stringify(want)}, got ${JSON.stringify(actual[key][id])}`);
+    }
+  }
+  (spec.selfSwitch || []).forEach(([m, e, c, want = true], i) => {
+    if (actual.selfSwitch[i] !== want) fails.push(`self switch ${c} of map ${m} event ${e}: expected ${want}, got ${actual.selfSwitch[i]}`);
+  });
+  for (const key of ["gold", "map", "scene"]) if (key in spec && actual[key] !== spec[key]) fails.push(`${key}: expected ${JSON.stringify(spec[key])}, got ${JSON.stringify(actual[key])}`);
+  if ("party" in spec && JSON.stringify(actual.party) !== JSON.stringify(spec.party)) fails.push(`party: expected ${JSON.stringify(spec.party)}, got ${JSON.stringify(actual.party)}`);
+  // within three quarters of a tile: pixel-movement plugins stop where the collider touches
+  if ("position" in spec && (Math.abs(actual.position[0] - spec.position[0]) > 0.75 || Math.abs(actual.position[1] - spec.position[1]) > 0.75)) fails.push(`position: expected (${spec.position.join(",")}), got (${actual.position.join(",")})`);
+  (spec.eventPage || []).forEach(([id, want], i) => {
+    if (actual.eventPage[i] !== want) fails.push(`event ${id} active page: expected ${want}, got ${actual.eventPage[i]}`);
+  });
+  if ("eval" in spec && actual.eval !== true) fails.push(`eval ${JSON.stringify(spec.eval)}: ${actual.eval === false ? "was false" : actual.eval}`);
+  for (const want of [].concat(spec.text ?? [])) if (!transcriptText.toLowerCase().includes(String(want).toLowerCase())) fails.push(`text ${JSON.stringify(want)} was never shown`);
+  for (const not of [].concat(spec.noText ?? [])) if (transcriptText.toLowerCase().includes(String(not).toLowerCase())) fails.push(`text ${JSON.stringify(not)} was shown but should not have been`);
+  return fails;
+}
+
+/**
+ * Run a list of steps against a booted session (a new game is already started).
+ * Steps (one key each, plus optional "note"):
+ *   { "transfer": [mapId, x, y] }
+ *   { "set": { "switch": {"3": true}, "variable": {"7": 2}, "item": {"5": 1}, "gold": 100,
+ *              "selfSwitch": [[mapId, eventId, "A", true]], "party": [1, 2] } }
+ *   { "interact": eventId, "choices": [0, 1] }                 walk to the event, face it, press OK, play it out
+ *   { "talk": eventId, "choices": [0, 1], "inputs": [5] }     start the event directly (logic only) and play it out
+ *   { "commonEvent": id, "choices": [...] }
+ *   { "walk": [x, y] }                                         walk there with the engine's pathfinding
+ *   { "press": "ok" | "cancel" | "up" | ... }
+ *   { "wait": frames }
+ *   { "advance": true, "choices": [...] }                      play out whatever is running
+ *   { "expect": { "switch": {...}, "variable": {...}, "item": {...}, "gold": n, "map": id, "scene": "Scene_Map",
+ *                 "position": [x, y], "party": [...], "selfSwitch": [[m, e, "A", true]], "eventPage": [[eventId, page]],
+ *                 "text": "substring" | [...], "noText": "...", "eval": "js expression" } }
+ *   { "screenshot": "file.png" }
+ *   { "eval": "js" }
+ */
+export async function runScript(session, steps, { baseDir = "." } = {}) {
+  const results = [];
+  let failed = 0;
+  let spoken = ""; // everything shown since the last expect on text
+  for (let n = 0; n < steps.length; n++) {
+    const step = steps[n];
+    const kind = Object.keys(step).find(k => !["note", "choices", "inputs"].includes(k));
+    if (!kind) throw new RmmzError(`Step ${n + 1} has no action: ${JSON.stringify(step)}`);
+    const entry = { step: n + 1, kind, ...(step.note ? { note: step.note } : {}) };
+    session.context = `step ${n + 1} (${kind})`;
+    try {
+      if (kind === "transfer") {
+        const [m, x = 0, y = 0] = step.transfer;
+        // Drop whatever the previous map left running, then let the destination's own
+        // autorun events play: that is what a player arriving here would see.
+        await session.eval(`try { $gameMap._interpreter.clear(); const w = SceneManager._scene._messageWindow; if (w && w.terminateMessage) w.terminateMessage(); $gameMessage.clear(); } catch (e) {} true`, { awaitPromise: false });
+        const s = await session.transfer(m, x, y);
+        await session.eval(`try { $gameScreen.clearFade(); } catch (e) {} true`, { awaitPromise: false });
+        // An autorun of the map we left can restart in the frames before the transfer
+        // takes effect; it does not belong to the destination.
+        await session.eval(`try { if ($gameMap._interpreter._mapId !== $gameMap.mapId()) { $gameMap._interpreter.clear(); const w = SceneManager._scene._messageWindow; if (w && w.terminateMessage) w.terminateMessage(); $gameMessage.clear(); } } catch (e) {} true`, { awaitPromise: false });
+        await session.waitFrames(20);
+        entry.mapId = s?.mapId;
+        const arrival = await playOut(session, { choices: [...(step.choices || [])], inputs: [...(step.inputs || [])] });
+        if (arrival.length) {
+          entry.transcript = arrival;
+          spoken += " " + arrival.map(t => t.text || t.label || "").join(" ");
+        }
+      } else if (kind === "set") {
+        const v = step.set;
+        await session.eval(`(() => {
+          const v = ${JSON.stringify(v)};
+          for (const [k, x] of Object.entries(v.switch || {})) $gameSwitches.setValue(Number(k), !!x);
+          for (const [k, x] of Object.entries(v.variable || {})) $gameVariables.setValue(Number(k), x);
+          for (const [m, e, c, on = true] of v.selfSwitch || []) $gameSelfSwitches.setValue([m, e, c], !!on);
+          const have = (data, k, n) => { const it = data[Number(k)]; if (it) $gameParty.gainItem(it, n - $gameParty.numItems(it)); };
+          for (const [k, n] of Object.entries(v.item || {})) have($dataItems, k, n);
+          for (const [k, n] of Object.entries(v.weapon || {})) have($dataWeapons, k, n);
+          for (const [k, n] of Object.entries(v.armor || {})) have($dataArmors, k, n);
+          if ("gold" in v) $gameParty.gainGold(v.gold - $gameParty.gold());
+          if (v.party) { for (const a of $gameParty.members().map(m => m.actorId())) $gameParty.removeActor(a); for (const a of v.party) $gameParty.addActor(a); }
+          $gameMap.requestRefresh();
+        })()`, { awaitPromise: false });
+        await session.waitFrames(4);
+      } else if (kind === "talk" || kind === "commonEvent") {
+        if (kind === "talk") {
+          const ok = await session.eval(`(() => { const e = $gameMap.event(${Number(step.talk)}); if (!e) return "missing"; if (e._erased) return "erased"; if (e.findProperPageIndex() < 0) return "nopage"; e.refresh(); e.start(); return "ok"; })()`, { awaitPromise: false });
+          if (ok !== "ok") throw new RmmzError(ok === "missing" ? `There is no event #${step.talk} on this map.` : ok === "erased" ? `Event #${step.talk} has been erased.` : `Event #${step.talk} has no active page (its conditions are not met), so there is nothing to talk to.`);
+          entry.page = await session.eval(`$gameMap.event(${Number(step.talk)}).findProperPageIndex() + 1`, { awaitPromise: false });
+        } else {
+          await session.eval(`$gameTemp.reserveCommonEvent(${Number(step.commonEvent)}); true`, { awaitPromise: false });
+        }
+        await session.waitFrames(6);
+        entry.transcript = await playOut(session, { choices: [...(step.choices || [])], inputs: [...(step.inputs || [])] });
+        spoken += " " + entry.transcript.map(t => t.text || t.label || "").join(" ");
+      } else if (kind === "advance") {
+        entry.transcript = await playOut(session, { choices: [...(step.choices || [])], inputs: [...(step.inputs || [])] });
+        spoken += " " + entry.transcript.map(t => t.text || t.label || "").join(" ");
+      } else if (kind === "walk") {
+        const [x, y] = step.walk;
+        await session.eval(NAV, { awaitPromise: false });
+        const route = JSON.parse(await session.eval(`JSON.stringify(__rmmzNav.pathTo([[${Number(x)}, ${Number(y)}]]))`, { awaitPromise: false }));
+        if (!route) throw new RmmzError(`There is no walkable route from the player's position to (${x},${y}).`);
+        entry.result = await session.eval(`__rmmzNav.follow(${JSON.stringify(route.dirs)}, ${route.step})`);
+        entry.position = await session.eval("[$gamePlayer.x, $gamePlayer.y]", { awaitPromise: false });
+        if (entry.result === "blocked" || entry.result === "timeout") throw new RmmzError(`Could not walk to (${x},${y}): ${entry.result} at (${entry.position.join(",")}).`);
+        if (entry.result === "interrupted") {
+          entry.transcript = await playOut(session, { choices: [...(step.choices || [])], inputs: [...(step.inputs || [])] });
+          spoken += " " + entry.transcript.map(t => t.text || t.label || "").join(" ");
+        }
+      } else if (kind === "interact") {
+        // The honest test: get there on foot, face the event, press OK.
+        const id = Number(step.interact);
+        await session.eval(NAV, { awaitPromise: false });
+        const goals = JSON.parse(await session.eval(`JSON.stringify(__rmmzNav.interactGoals(${id}))`, { awaitPromise: false }));
+        if (!goals) throw new RmmzError(`There is no event #${id} on this map.`);
+        const state = await session.eval(`(() => { const e = $gameMap.event(${id}); return e._erased ? "erased" : e.findProperPageIndex() < 0 ? "nopage" : "ok"; })()`, { awaitPromise: false });
+        if (state !== "ok") throw new RmmzError(state === "erased" ? `Event #${id} has been erased.` : `Event #${id} has no active page (its conditions are not met), so there is nothing to interact with.`);
+        entry.page = await session.eval(`$gameMap.event(${id}).findProperPageIndex() + 1`, { awaitPromise: false });
+        const started = `($gameMap.isEventRunning() && $gameMap._interpreter.eventId() === ${id})`;
+        let remaining = goals.slice();
+        const tried = [];
+        let triggered = false;
+        while (remaining.length && !triggered) {
+          const route = JSON.parse(await session.eval(`JSON.stringify(__rmmzNav.pathTo(${JSON.stringify(remaining.map(g => g.tile))}))`, { awaitPromise: false }));
+          if (!route) break;
+          const goal = remaining.find(g => g.tile[0] === route.end[0] && g.tile[1] === route.end[1]);
+          remaining = remaining.filter(g => g !== goal);
+          const walked = await session.eval(`__rmmzNav.follow(${JSON.stringify(route.dirs)}, ${route.step})`);
+          if (await session.eval(started, { awaitPromise: false })) {
+            triggered = true; // a touch-triggered event fired on the way
+            entry.via = `walking onto (${goal.tile.join(",")})`;
+            break;
+          }
+          if (walked !== "arrived") {
+            tried.push(`(${goal.tile.join(",")}): ${walked}`);
+            if (walked === "interrupted") break;
+            continue;
+          }
+          if (goal.dir) await session.eval(`__rmmzNav.approach(${goal.dir})`);
+          if (!(await session.eval(started, { awaitPromise: false }))) {
+            await session.press("ok");
+            await session.waitFrames(8);
+          }
+          if (await session.eval(started, { awaitPromise: false })) {
+            triggered = true;
+            entry.via = goal.dir ? `standing at (${goal.tile.join(",")}) facing ${{ 2: "down", 4: "left", 6: "right", 8: "up" }[goal.dir]}` : `standing on (${goal.tile.join(",")})`;
+          } else tried.push(`(${goal.tile.join(",")})${goal.dir ? " facing " + { 2: "down", 4: "left", 6: "right", 8: "up" }[goal.dir] : ""}: pressed OK, nothing happened`);
+        }
+        if (!triggered) {
+          const pixel = await session.eval("__rmmzNav.pixel()", { awaitPromise: false });
+          throw new RmmzError(
+            `A player cannot trigger event #${id}: ${tried.length ? "tried " + tried.join("; ") : "no tile next to it (or on it) can be reached on foot"}.` +
+            (pixel ? " This project uses a pixel-movement plugin: an event on a blocked tile usually needs a larger interaction collider (see how the project's other events do it in their notes)." : "")
+          );
+        }
+        entry.transcript = await playOut(session, { choices: [...(step.choices || [])], inputs: [...(step.inputs || [])] });
+        spoken += " " + entry.transcript.map(t => t.text || t.label || "").join(" ");
+      } else if (kind === "press") {
+        await session.press(step.press);
+      } else if (kind === "wait") {
+        await session.waitFrames(step.wait);
+      } else if (kind === "screenshot") {
+        entry.file = await session.screenshot(path.resolve(baseDir, step.screenshot));
+      } else if (kind === "eval") {
+        entry.result = await session.eval(step.eval);
+      } else if (kind === "expect") {
+        const actual = await readState(session, step.expect);
+        const fails = compare(step.expect, actual, spoken);
+        entry.actual = actual;
+        if (fails.length) {
+          entry.failed = fails;
+          failed += fails.length;
+        }
+        if ("text" in step.expect || "noText" in step.expect) spoken = "";
+      } else {
+        throw new RmmzError(`Unknown step ${JSON.stringify(step)}. Use transfer, set, interact, talk, commonEvent, walk, press, wait, advance, expect, screenshot or eval.`);
+      }
+      entry.ok = !entry.failed;
+    } catch (e) {
+      entry.ok = false;
+      entry.error = e.message;
+      failed++;
+      results.push(entry);
+      break; // later steps would run from an unknown state
+    }
+    results.push(entry);
+    if (session.errors.some(e => e.type === "error-screen" || e.type === "exception")) break;
+  }
+  session.context = null;
+  return { steps: results, failed, completed: results.length === steps.length };
+}
+
+// ---- text measurement ----------------------------------------------------------
+
+/**
+ * Measure message lines with the game's own message window (font, size, face
+ * offset, any message plugin). entries: [{ id, text, face: bool }].
+ * Returns the lines wider than the window's text area.
+ */
+export async function measureText(session, entries) {
+  const out = [];
+  const size = 150;
+  for (let i = 0; i < entries.length; i += size) {
+    const batch = entries.slice(i, i + size);
+    const json = await session.eval(`(() => {
+      const w = SceneManager._scene._messageWindow;
+      const items = ${JSON.stringify(batch)};
+      const inner = w.innerWidth;
+      const faceIndent = ImageManager.faceWidth + 20;
+      const res = [];
+      for (const it of items) {
+        const max = inner - (it.face ? faceIndent : 4);
+        it.text.split("\\n").forEach((line, n) => {
+          let width = 0;
+          try { w.resetFontSettings(); width = w.textSizeEx(line).width; } catch (e) { width = -1; }
+          if (width > max) res.push({ id: it.id, line: n + 1, text: line, width: Math.round(width), max: Math.round(max) });
+        });
+      }
+      return JSON.stringify({ inner, res });
+    })()`, { awaitPromise: false });
+    const r = JSON.parse(json);
+    out.push(...r.res);
+    measureText.lastInnerWidth = r.inner;
+  }
+  return out;
+}

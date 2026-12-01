@@ -8,6 +8,12 @@ shown with `--info`). `--only code,code` filters; `--json` gives structured outp
 A site such as `Map003 event #6 "Console" page 3 @6` means command index 6 of that page:
 `rmmz event show 3 6 --page 3`.
 
+`rmmz fix` (with `--dry-run` to preview) repairs the findings that have exactly one
+right answer: `db-id-mismatch`, `db-index0` when the null was simply dropped,
+`list-terminator`, `system-index0`. It never guesses at references, coordinates or
+logic. Related whole-project views: `rmmz world` (unreachable maps, dead ends, one-way
+and broken transfers) and `rmmz plugin conflicts`.
+
 When the user asked for something else, report pre-existing findings rather than
 silently fixing them: some are deliberate, and fixing story logic you do not understand
 can break it. When the user asked you to find out what is wrong, fix the ones that
@@ -65,6 +71,7 @@ EventBuilder rather than patching indents by hand.
 | Code | Meaning | Fix |
 |---|---|---|
 | `ref-missing` | A command, condition or database field points at a nonexistent entry or map | Point it at the right id, or create the entry |
+| `map-unregistered` | A transfer targets a map whose `MapNNN.json` exists but which has no `MapInfos` entry. It works in the game, but the editor does not list the map and will overwrite the file when a new map gets that id | Add the MapInfos entry (or open the project in the editor and recreate the map properly); see also `map-orphan` |
 | `ref-out-of-range` | Switch/variable id beyond the named range | `rmmz switch name <id> <name>` grows the table |
 | `ref-zero` (warning) | A command refers to id 0 ("nothing selected" in the editor) | Choose a real entry |
 | `asset-missing` | Referenced image/audio/effect file does not exist | Add the file or fix the name; the game halts with "Failed to load" when it is needed |

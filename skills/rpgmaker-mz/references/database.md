@@ -28,6 +28,9 @@ rmmz db set skill 12 damage.formula="a.mat * 3 - b.mdf" mpCost=18
 rmmz db set enemy 3 "params[0]=900" "dropItems[0]={\"kind\":1,\"dataId\":4,\"denominator\":4}"
 rmmz db add item name=Hi-Potion price=300          (blank template)
 rmmz db add enemy --from 3 name="Elder Slime"      (clone)
+rmmz db get system currencyUnit                    System.json: title, terms, type names, options
+rmmz db set system gameTitle="New Title"
+rmmz tileset icons --out icons.png                 pick an iconIndex by looking
 ```
 
 Values are parsed as JSON when they parse (`300`, `true`, `[1,2]`, `{"a":1}`), otherwise
@@ -153,7 +156,7 @@ Math.max(a.atk - b.def, 1) * 3         never zero
 
 A formula that throws evaluates to 0 damage and logs to the console; a misspelled
 property (`a.att`) yields `NaN`, which also becomes 0. Test new formulas in a playtest:
-`rmmz playtest --new-game --eval "(() => { const a = $gameParty.leader(), b = new Game_Enemy(1, 0, 0); return eval('a.atk * 4 - b.def * 2'); })()"`.
+`rmmz playtest --new-game --eval '(() => { const a = $gameParty.leader(), b = new Game_Enemy(1, 0, 0); return eval("a.atk * 4 - b.def * 2"); })()'`.
 
 ## Weapons, armors, equipment slots
 

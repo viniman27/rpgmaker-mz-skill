@@ -8,17 +8,23 @@ on:
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    # Hosted macOS runners are often unavailable for long stretches; a job that never
+    # starts should not mark the whole run as failed.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
         node: [20, 22, 24]
+        include:
+          - os: macos-latest
+            node: 22
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      - run: node --test tests/core.test.mjs tests/cli.test.mjs tests/trace.test.mjs tests/design.test.mjs
+      - run: node --test tests/core.test.mjs tests/cli.test.mjs tests/trace.test.mjs tests/design.test.mjs tests/analysis.test.mjs
       - name: Generated reference is up to date
         shell: bash
         run: |

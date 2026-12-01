@@ -118,13 +118,13 @@ export function setName(project, kind, id, name) {
  * anywhere. Reusing a named or referenced id is the classic way to make two
  * unrelated events fight over the same switch.
  */
-export function allocate(project, kind, name, { refs } = {}) {
+export function allocate(project, kind, name, { refs, min = 1 } = {}) {
   const names = nameArray(project, kind);
   const used = (indexRefs(refs || collectRefs(project)).get(kind)) || new Map();
   const taken = names.findIndex((n, i) => i > 0 && n === name);
   if (name && taken > 0) throw new RmmzError(`${KIND_LABEL[kind]} #${taken} is already named "${name}". Use it, or pick a different name.`);
-  let id = 1;
-  while (id < names.length && (names[id] !== "" || used.has(id))) id++;
+  let id = Math.max(1, min);
+  while ((id < names.length && names[id] !== "") || used.has(id)) id++;
   setName(project, kind, id, name);
   return id;
 }
@@ -319,6 +319,43 @@ export function exportText(project, { maps } = {}) {
   return out;
 }
 
+const DB_TEXT_FIELDS = ["name", "nickname", "profile", "description", "message1", "message2", "message3", "message4"];
+
+/**
+ * Player-visible text outside event commands: database names and descriptions,
+ * map display names, the game title and currency unit. Same entry shape as
+ * exportText(), with ids like "db:item:3:description".
+ */
+export function exportDatabaseText(project) {
+  const out = [];
+  for (const kind of ["actor", "class", "skill", "item", "weapon", "armor", "enemy", "state"]) {
+    let table;
+    try {
+      table = project.table(kind);
+    } catch {
+      continue;
+    }
+    for (const row of table) {
+      if (!row) continue;
+      for (const f of DB_TEXT_FIELDS) {
+        if (typeof row[f] === "string" && row[f] !== "") out.push({ id: `db:${kind}:${row.id}:${f}`, type: "database", text: row[f], context: `${KIND_LABEL[kind]} #${row.id} ${f}` });
+      }
+    }
+  }
+  for (const id of project.mapIds()) {
+    try {
+      const m = project.map(id);
+      if (m.displayName) out.push({ id: `mapname:${id}`, type: "database", text: m.displayName, context: `Map #${id} display name` });
+    } catch {
+      /* unreadable map */
+    }
+  }
+  for (const f of ["gameTitle", "currencyUnit"]) {
+    if (typeof project.system[f] === "string" && project.system[f]) out.push({ id: `system:${f}`, type: "database", text: project.system[f], context: `System ${f}` });
+  }
+  return out;
+}
+
 /**
  * Apply edited entries from exportText(). Each entry may carry `original`
  * (the text at export time); when present and different from what is in the
@@ -326,7 +363,46 @@ export function exportText(project, { maps } = {}) {
  */
 export function importText(project, entries, { force = false } = {}) {
   const result = { changed: 0, unchanged: 0, conflicts: [], missing: [] };
-  const jobs = entries.map(e => ({ e, ...parseAddr(e.id) }));
+  const dbEntries = entries.filter(e => /^(db|mapname|system):/.test(e.id));
+  for (const e of dbEntries) {
+    const p = e.id.split(":");
+    let owner;
+    let field;
+    let file;
+    try {
+      if (p[0] === "db") {
+        owner = project.table(p[1])[Number(p[2])];
+        field = p[3];
+        file = DB_FILES[p[1]];
+      } else if (p[0] === "mapname") {
+        owner = project.map(Number(p[1]));
+        field = "displayName";
+        file = mapFileName(Number(p[1]));
+      } else {
+        owner = project.system;
+        field = p[1];
+        file = "System";
+      }
+    } catch {
+      owner = null;
+    }
+    if (!owner || typeof owner[field] !== "string") {
+      result.missing.push(e.id);
+      continue;
+    }
+    if (!force && e.original !== undefined && e.original !== owner[field]) {
+      result.conflicts.push(e.id);
+      continue;
+    }
+    if (owner[field] === e.text) {
+      result.unchanged++;
+      continue;
+    }
+    owner[field] = e.text;
+    project.markDirty(file);
+    result.changed++;
+  }
+  const jobs = entries.filter(e => !/^(db|mapname|system):/.test(e.id)).map(e => ({ e, ...parseAddr(e.id) }));
   // Work bottom-up inside each list so earlier indexes stay valid when line counts change.
   jobs.sort((a, b) => (addr(a.where) === addr(b.where) ? b.index - a.index : addr(a.where) < addr(b.where) ? -1 : 1));
   for (const job of jobs) {

@@ -67,9 +67,11 @@ b.text("Line one\nLine two", { name: "Mira", face: ["Actor1", 0], background: "w
 `background`: `"window"` | `"dim"` | `"transparent"`. `position`: `"top"` | `"middle"` |
 `"bottom"`. Text longer than 4 lines is split into consecutive windows with the same
 settings. Write control codes with a doubled backslash: `"Gold: \\V[3]\\G"`.
-Lines are not wrapped by the engine. At the default 816 px screen and font, budget about
-50 characters per line, about 40 when a face image is shown; break lines yourself with
-`\n`. There is no control code for an item's or weapon's name: write the name into the
+Lines are not wrapped by the engine; break them yourself with `\n`. How much fits
+depends on the project's font and message plugins: copy the line length of existing
+dialogue (`rmmz event show`), and when the game is runnable let `rmmz text check`
+measure your lines for real. As a last resort, at the default 816 px screen and font,
+about 50 characters fit, about 40 beside a face image. There is no control code for an item's or weapon's name: write the name into the
 text (`project.nameOf("item", 7)` reads it at script time) and tell the user it is baked in.
 
 ```js
@@ -302,6 +304,7 @@ setList({ commonEventId: 3 }, b => b.variable(1, "+=", 1));
 
 ```js
 const sw = ops.allocate(project, "switch", "bridge_fixed");     // lowest unnamed, unreferenced id
+const v = ops.allocate(project, "variable", "bar_quest", { min: 100 });   // ...at or above 100
 ops.setName(project, "variable", 30, "reputation");             // grows the table if needed
 const potion = ops.dbAdd(project, "item", { fields: { name: "Hi-Potion", price: 300, "effects": [{ code: 11, dataId: 0, value1: 0, value2: 500 }] } });
 const boss = ops.dbAdd(project, "enemy", { from: 3, fields: { name: "Elder Slime", "params[0]": 900 } });

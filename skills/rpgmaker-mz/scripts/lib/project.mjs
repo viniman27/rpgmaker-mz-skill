@@ -273,6 +273,7 @@ export class Project {
     const file = this.path("js", "plugins.js");
     if (!fs.existsSync(file)) return (this._plugins = []);
     const text = fs.readFileSync(file, "utf8");
+    this._pluginsText = stripBom(text);
     const start = text.indexOf("[", text.indexOf("$plugins"));
     const end = text.lastIndexOf("]");
     if (start < 0 || end < start) throw new RmmzError("js/plugins.js: cannot find the $plugins array.");
@@ -336,13 +337,32 @@ export class Project {
    * Writes go to a temp file that is then renamed, so a crash cannot leave a
    * half-written JSON behind.
    */
-  save({ dryRun = false, backup = true } = {}) {
+  save({ dryRun = false, backup = true, force = false } = {}) {
     const jobs = [];
     for (const name of this._dirty) {
       const entry = this._cache.get(name);
-      jobs.push({ rel: `data/${name}.json`, text: stringifyDataFile(name, entry.value, entry.text) });
+      jobs.push({ rel: `data/${name}.json`, text: stringifyDataFile(name, entry.value, entry.text), loaded: entry.text, isNew: entry.text === undefined });
     }
-    if (this._pluginsDirty) jobs.push({ rel: "js/plugins.js", text: stringifyPlugins(this.plugins) });
+    if (this._pluginsDirty) jobs.push({ rel: "js/plugins.js", text: stringifyPlugins(this.plugins), loaded: this._pluginsText });
+
+    // Lost-update guard: if a file changed on disk after we read it (the editor
+    // saved, another tool ran), writing our copy would silently discard that work.
+    if (!force) {
+      const stale = [];
+      for (const job of jobs) {
+        const abs = this.path(job.rel);
+        const now = fs.existsSync(abs) ? stripBom(fs.readFileSync(abs, "utf8")) : null;
+        if (job.isNew && now !== null) stale.push(`${job.rel} (created by someone else meanwhile)`);
+        else if (job.loaded !== undefined && now !== null && now !== job.loaded) stale.push(job.rel);
+        else if (job.loaded !== undefined && now === null) stale.push(`${job.rel} (deleted meanwhile)`);
+      }
+      if (stale.length) {
+        throw new RmmzError(
+          `Not saved: ${stale.join(", ")} changed on disk after this command read ${stale.length === 1 ? "it" : "them"} ` +
+          `(the RPG Maker editor saved, or another tool wrote). Run the command again so it starts from the current files.`
+        );
+      }
+    }
 
     const result = { written: [], unchanged: [], backupDir: null, dryRun };
     // One folder per save, never reused: a second save in the same second would
@@ -379,6 +399,7 @@ export class Project {
         entry.snapshot = JSON.stringify(entry.value);
       }
       this._dirty.clear();
+      if (this._pluginsDirty) this._pluginsText = stringifyPlugins(this.plugins);
       this._pluginsDirty = false;
     }
     return result;

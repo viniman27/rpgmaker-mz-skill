@@ -50,6 +50,10 @@ leaves files it does not know alone and preserves their formatting when asked to
   rewrites the files of everything it considers changed, and for the database that means
   all of them. Anything changed on disk meanwhile is overwritten without warning. After
   editing files outside the editor: close the project without saving, reopen it.
+- `rmmz` protects the other direction too: when a file changed on disk between the
+  moment a command read it and the moment it writes, the write is refused and nothing
+  is saved. Run the command again (`--overwrite-newer` exists for the rare case where
+  discarding the newer content is intended).
 - The **game** loads every database file at boot (`DataManager.loadDatabase`) into
   `$dataActors`, `$dataItems`, ... and loads `MapNNN.json` into `$dataMap` on each map
   change. A playtest that is already running does not see database edits until it is

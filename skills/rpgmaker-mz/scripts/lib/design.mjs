@@ -294,15 +294,32 @@ const STEP = [[0, 1, 1, 8], [-1, 0, 2, 4], [1, 0, 4, 2], [0, -1, 8, 1]]; // dx, 
  * the tile in that direction and enter the next from the opposite one), with
  * solid events as obstacles.
  */
-export function reachability(project, mapId, { from } = {}) {
+export function reachability(project, mapId, { from, runtime } = {}) {
   const map = project.map(mapId);
   const flags = project.table("tileset")[map.tilesetId]?.flags || [];
   const solid = new Set();
+  // With `runtime` (from runtimePassability) the game itself answered canPass for
+  // every tile and direction, events and plugin collision included.
+  const live = runtime ? new Map(runtime.events.map(e => [e.id, e])) : null;
   for (const ev of map.events || []) {
     if (!ev) continue;
+    if (live) {
+      const l = live.get(ev.id);
+      if (l && !l.erased && l.page >= 0 && l.solid) solid.add(`${l.x},${l.y}`);
+      continue;
+    }
+    // Same-as-characters events block and are triggered from an adjacent tile whether
+    // or not they have a picture (Game_CharacterBase.isCollidedWithEvents ignores the image).
     const p = ev.pages[0];
-    if (p && p.priorityType === 1 && !p.through && (p.image?.characterName || p.image?.tileId)) solid.add(`${ev.x},${ev.y}`);
+    if (p && p.priorityType === 1 && !p.through) solid.add(`${ev.x},${ev.y}`);
   }
+  const pixelReached = runtime && runtime.reached ? new Set(runtime.reached) : null;
+  const canStep = (x, y, nx, ny, leave, enter) => {
+    if (pixelReached) return false; // the game already did the flood, in its own pixel steps
+    if (runtime) return !!(runtime.masks[y * map.width + x] & leave);
+    return checkPassage(map, flags, x, y, leave) && checkPassage(map, flags, nx, ny, enter) && !solid.has(`${nx},${ny}`);
+  };
+  const openMask = (x, y) => (pixelReached ? (pixelReached.has(`${x},${y}`) ? 15 : 0) : runtime ? runtime.masks[y * map.width + x] : passableMask(map, flags, x, y));
   const starts = [];
   if (from) starts.push({ x: from[0], y: from[1], why: "given start" });
   else {
@@ -317,12 +334,19 @@ export function reachability(project, mapId, { from } = {}) {
   const valid = starts.filter(s => inBounds(map, s.x, s.y));
   const seen = new Uint8Array(map.width * map.height);
   const queue = [];
-  for (const s of valid) {
+  for (const s of pixelReached ? [] : valid) { // the game's flood already started from these
     const i = s.y * map.width + s.x;
     if (!seen[i]) {
       seen[i] = 1;
       queue.push([s.x, s.y]);
     }
+  }
+  if (pixelReached) {
+    for (const key of pixelReached) {
+      const [x, y] = key.split(",").map(Number);
+      if (inBounds(map, x, y)) seen[y * map.width + x] = 1;
+    }
+    queue.length = 0;
   }
   while (queue.length) {
     const [x, y] = queue.shift();
@@ -330,8 +354,7 @@ export function reachability(project, mapId, { from } = {}) {
       const nx = x + dx;
       const ny = y + dy;
       if (!inBounds(map, nx, ny) || seen[ny * map.width + nx]) continue;
-      if (!checkPassage(map, flags, x, y, leave) || !checkPassage(map, flags, nx, ny, enter)) continue;
-      if (solid.has(`${nx},${ny}`)) continue;
+      if (!canStep(x, y, nx, ny, leave, enter)) continue;
       seen[ny * map.width + nx] = 1;
       queue.push([nx, ny]);
     }
@@ -340,15 +363,18 @@ export function reachability(project, mapId, { from } = {}) {
   const events = [];
   for (const ev of map.events || []) {
     if (!ev) continue;
-    const p = ev.pages[0];
+    const l = live ? live.get(ev.id) : null;
+    if (live && (!l || l.erased || l.page < 0)) continue; // not on the map right now
+    const p = ev.pages[l ? l.page : 0];
     if (!p) continue;
     const interactive = (p.list || []).some(c => c.code !== 0);
     if (!interactive || p.trigger >= 3) continue; // decoration, autorun and parallel need no access
     const isSolid = solid.has(`${ev.x},${ev.y}`);
     let ok;
     if (isSolid) {
-      // talk to it from an adjacent reachable tile (or across a counter)
-      ok = STEP.some(([dx, dy]) => reached(ev.x + dx, ev.y + dy));
+      // talk to it from an adjacent reachable tile, or across a counter tile
+      const counter = (x, y) => inBounds(map, x, y) && [3, 2, 1, 0].some(z => (flags[getTile(map, x, y, z)] | 0) & 0x80);
+      ok = STEP.some(([dx, dy]) => reached(ev.x + dx, ev.y + dy) || (counter(ev.x + dx, ev.y + dy) && reached(ev.x + 2 * dx, ev.y + 2 * dy)));
     } else ok = reached(ev.x, ev.y);
     events.push({ id: ev.id, name: ev.name, x: ev.x, y: ev.y, reachable: ok, kind: isSolid ? "solid" : "walk-on" });
   }
@@ -356,7 +382,8 @@ export function reachability(project, mapId, { from } = {}) {
   let reachedCount = 0;
   for (let y = 0; y < map.height; y++) {
     for (let x = 0; x < map.width; x++) {
-      if (passableMask(map, flags, x, y) !== 0 && !solid.has(`${x},${y}`)) walkable++;
+      // (a tile the player can stand on but not leave still counts once it is reached)
+      if ((openMask(x, y) !== 0 || seen[y * map.width + x]) && !solid.has(`${x},${y}`)) walkable++;
       if (seen[y * map.width + x]) reachedCount++;
     }
   }
@@ -365,12 +392,12 @@ export function reachability(project, mapId, { from } = {}) {
     let row = "";
     for (let x = 0; x < map.width; x++) {
       const any = [0, 1, 2, 3].some(z => getTile(map, x, y, z));
-      row += seen[y * map.width + x] ? "." : solid.has(`${x},${y}`) ? "E" : !any ? " " : passableMask(map, flags, x, y) === 0 ? "#" : "?";
+      row += seen[y * map.width + x] ? "." : solid.has(`${x},${y}`) ? "E" : !any && !runtime ? " " : openMask(x, y) === 0 ? "#" : "?";
     }
     grid.push(row);
   }
   return {
-    mapId, starts, invalidStarts: starts.filter(s => !inBounds(map, s.x, s.y)), walkable, reached: reachedCount, isolated: Math.max(0, walkable - reachedCount),
+    mapId, source: pixelReached ? "runtime-pixel" : runtime ? "runtime" : "static", starts, invalidStarts: starts.filter(s => !inBounds(map, s.x, s.y)), walkable, reached: reachedCount, isolated: Math.max(0, walkable - reachedCount),
     events, unreachable: events.filter(e => !e.reachable), grid,
   };
 }
