@@ -34,7 +34,7 @@ PASS: no errors.
 | | |
 |---|---|
 | `skills/rpgmaker-mz/SKILL.md` | The skill: workflow, the pitfalls that matter, and when to read which reference |
-| `skills/rpgmaker-mz/references/` | Eight focused references: project anatomy, event scripting API, every event command's parameter layout, database codes, maps and tiles, plugin development, playtest, validation codes |
+| `skills/rpgmaker-mz/references/` | Nine focused references: project anatomy, event scripting API, every event command's parameter layout, database codes, maps and tiles, map design, plugin development, playtest, validation codes |
 | `skills/rpgmaker-mz/scripts/rmmz.mjs` | The `rmmz` CLI (Node.js, no `npm install`) |
 | `tests/` | Test suite on a synthetic project (no RPG Maker files are bundled) |
 
@@ -72,6 +72,16 @@ PASS: no errors.
 - Files are written in the editor's exact on-disk layout, so diffs are minimal.
   Verified byte-identical on the 308 data files that ship with the editor.
 - Structurally invalid command lists are refused before anything is written.
+
+**Map design**
+- Labelled catalog pictures of any tileset, including a graphics pack you register with
+  one command, so an agent can look at the art and learn which id is what.
+- Build a map from a text blueprint (legend + rows): multi-tile objects, autotile
+  borders, wall shadows, regions and animated decoration objects are generated.
+- Render any map to PNG without running the game; the output matches the engine's
+  tile drawing (the autotile tables are checked against the engine's own).
+- Reachability check from the entry points, copy regions between maps, set
+  passability flags.
 
 **Plugins**
 - Scaffold an MZ plugin with a correct annotation header, parameter parsing and command
@@ -138,6 +148,8 @@ rmmz db add item name=Hi-Potion price=300
 rmmz run add-chest.mjs --dry-run  # preview an edit script
 rmmz run add-chest.mjs
 rmmz trace 3 6 --item 5=1 --times 2   # simulate an event with item 5 in the bag
+rmmz tileset sheet 3 --out art/      # labelled pictures of tileset 3
+rmmz map build room.json --render art/room.png
 rmmz playtest --map 3 --screenshot shot.png
 rmmz restore latest               # undo the last write
 ```
@@ -168,10 +180,12 @@ quest on the map screen". The skill tells the agent how to use the tools.
 ## Command overview
 
 ```
-Inspect   info · validate · map list|show|tile · event list|show · ce list|show ·
+Inspect   info · validate · map list|show|tile|render|check · tileset list|sheet|chars ·
+          event list|show · ce list|show ·
           troop list|show · db list|get · switch|variable list · refs · find · assets ·
           plugin list|info|params|lint
-Change    switch|variable new|name · db add|set · map new|resize|paint ·
+Change    switch|variable new|name · db add|set · map new|resize|paint|build|copy|shadows ·
+          tileset add|flag ·
           event add|move|copy|delete · text export|import ·
           plugin new|add|remove|enable|disable|move|set · run · restore
 Test      trace · playtest
@@ -196,8 +210,11 @@ written to be read by people as well as agents.
 
 ## Limits
 
-- Tile painting handles fills, rectangles, regions and autotile borders. It does not
-  replace the editor for detailed map art, auto-shadows or the A4 wall/top pairing.
+- Map building works from a plan and from looking at renders; it does not model
+  collision from pixel-movement or collision-map plugins, and the static render does
+  not show pictures, lighting or plugin-drawn layers (the playtest screenshot does).
+- Graphics packs are yours to license. The tool copies tileset images into the project
+  you point it at and nowhere else.
 - Static analysis sees event commands, page conditions, database fields and literal ids
   in scripts. What a plugin does internally is invisible to it.
 - Playtest does not play battles or judge whether an event is fun, only whether it runs.

@@ -177,10 +177,13 @@ b.se("Move1").transfer(mapA, ax, ay + 1, { direction: "down" })
 it; check on `rmmz map show` that the destination tile is walkable. `rmmz refs map <id>`
 lists every transfer into a map, which is the way to see the game's connection graph.
 
-## What to leave to the editor
+## Designing whole maps
 
-Laying out attractive maps tile by tile is visual work that the editor (or a human)
-does far better. Reasonable from here: creating and sizing maps, base fills, regions,
-ponds/paths/rooms as rectangles, fixing a specific tile, and all event work. For
-anything more ambitious, build the structure, take `rmmz playtest --map N --screenshot`,
-look at it, and tell the user what still needs an artist's hand.
+Building a map from a plan, working from a tileset's art, rendering it to a picture and
+checking reachability are covered in `map-design.md`
+(`rmmz tileset sheet`, `rmmz map build`, `rmmz map render`, `rmmz map check`).
+The commands on this page are the low-level pieces for small, targeted changes.
+
+Not reproduced from the editor: shift-click autotile drawing, and the visual pairing of
+A4 wall tops with wall sides beyond plain same-kind adjacency. When a result needs an
+artist's eye, show the render and say what you would hand over.

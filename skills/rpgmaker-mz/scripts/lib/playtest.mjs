@@ -514,7 +514,14 @@ export async function runPlaytest(project, opts = {}) {
     if (!fatal() && opts.map) {
       const [id, x = 0, y = 0] = opts.map;
       session.context = `map ${id}`;
+      // The start map's opening cutscene would otherwise still be running (faded
+      // screen, open message) on top of the map we came to look at.
+      const reset = `try { $gameMessage.clear(); $gameMap._interpreter.clear(); $gameScreen.clear(); } catch (e) {} true`;
+      if (!opts.keepIntro) await session.eval(reset, { awaitPromise: false }).catch(() => {});
       s = await session.transfer(id, x, y);
+      // ...and it may have restarted in the frames before the transfer took effect.
+      const settleIntro = `try { $gameMap._interpreter.clear(); const w = SceneManager._scene && SceneManager._scene._messageWindow; if (w && w.terminateMessage) w.terminateMessage(); $gameMessage.clear(); $gameScreen.clearFade(); $gameScreen.clearTone(); $gameScreen.clearPictures(); } catch (e) {} true`;
+      if (!opts.keepIntro) await session.eval(settleIntro, { awaitPromise: false }).catch(() => {});
       await session.waitFrames(opts.settle ?? 30);
       if (opts.advance) await session.advanceMessages();
       report.steps.push({ step: "map", mapId: s?.mapId, x, y });

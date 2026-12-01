@@ -147,13 +147,31 @@ Design habits that keep event logic maintainable:
 - Database rows: `rmmz db list|get|set|add <kind>`. `set` rejects unknown field names and
   type changes, which catches typos that the engine would silently ignore. Field meanings,
   trait and effect codes, scopes and damage formulas are in `references/database.md`.
-- Maps: `rmmz map show <id>` draws passability with events overlaid, so you can pick
-  coordinates that are walkable and free. `map new`, `map resize`, `map paint` (tiles,
-  regions, autotile shapes) are documented in `references/maps-and-tiles.md`. Detailed
-  tile art is still best done in the editor; say so rather than producing an ugly map.
+- Maps, for placing events: `rmmz map show <id>` draws passability with events
+  overlaid, so you can pick coordinates that are walkable and free. Tile ids, layers,
+  flags, `map new`, `map resize` and `map paint` are in `references/maps-and-tiles.md`.
 - Dialogue passes (proofreading, rewriting, translating): `rmmz text export --out f.json`,
   edit the `text` fields, `rmmz text import f.json`. Message control codes (`\V[n]`,
   `\N[n]`, `\C[n]`, `\!`, `\.` ...) are listed in `references/project-anatomy.md`.
+
+## Designing maps
+
+You can build maps, including with a tileset the user hands you, but only by looking:
+
+1. `rmmz tileset sheet <id> --out <dir>` writes labelled pictures of every sheet. Open
+   them, note the ids and sizes of what you will use, and confirm multi-tile objects
+   with `rmmz tileset preview`. (A new graphics pack is
+   registered first with `rmmz tileset add`, then given passability with `tileset flag`.)
+2. Write a blueprint: a legend of characters and rows of text. `rmmz map build
+   plan.json --render out.png` turns it into tiles with autotile borders and wall
+   shadows, and renders the result.
+3. Open the render, fix what is wrong, build again. Then `rmmz map check <id>` for
+   reachability and `rmmz playtest --map <id>,x,y --screenshot` for the real look.
+
+Never report a map as done without having looked at its render. Read
+`references/map-design.md` before the first blueprint: it has the room conventions
+(ceiling, wall face, floor), how oversized and animated objects work (character-sheet
+events), and what makes a scene read as designed rather than filled in.
 
 ## Plugins
 
@@ -199,6 +217,7 @@ still be visibly wrong. Details, limits and scripted checks are in `references/p
 | `references/event-scripting.md` | Writing `rmmz run` scripts: EventBuilder, conditions, routes, pages, list surgery |
 | `references/event-commands.md` | Exact parameter layout of every event command code and movement command |
 | `references/database.md` | Database fields, traits, effects, scopes, damage formulas, troop events |
+| `references/map-design.md` | Building or redecorating a map: tileset catalogs, blueprints, renders, new tilesets, decoration objects, composition |
 | `references/maps-and-tiles.md` | Tile ids, layers, autotiles, passability flags, regions, creating and resizing maps |
 | `references/plugin-development.md` | Writing or porting a plugin |
 | `references/playtest.md` | `rmmz trace` and `rmmz playtest`: options, runners, scripted assertions, what to do when the game cannot run |
@@ -208,6 +227,7 @@ still be visibly wrong. Details, limits and scripted checks are in `references/p
 
 This targets RPG Maker **MZ**. On an MV project the read-only commands mostly work, but
 plugin tooling and playtest assume MZ; say so and proceed carefully. The tool never
-touches `js/rmmz_*.js`, `img/`, `audio/` or save files. Every write is backed up under
+touches `js/rmmz_*.js`, `audio/` or save files, and writes under `img/` only when
+`rmmz tileset add` copies a tileset image in. Every write is backed up under
 `.rmmz-backups/` in the project (`rmmz restore` lists and restores them); suggest adding
 that folder to `.gitignore`.

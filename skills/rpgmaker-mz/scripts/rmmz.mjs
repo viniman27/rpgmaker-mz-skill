@@ -17,7 +17,7 @@ import * as builder from "./lib/builder.mjs";
 
 const BOOLEAN_FLAGS = new Set([
   "json", "dry-run", "force", "info", "no-assets", "no-plugins", "help", "enable", "first", "last", "create",
-  "new-game", "tour", "advance", "headed", "all", "unused", "regions", "no-backup", "strict", "version", "allow-save", "regex", "raw",
+  "new-game", "tour", "advance", "headed", "all", "unused", "regions", "no-backup", "strict", "version", "allow-save", "regex", "raw", "grid", "passability", "no-events", "no-labels", "no-grid",
 ]);
 
 function parseArgs(argv) {
@@ -88,6 +88,7 @@ function changedLists(project, dirtyLists) {
     const w = e.where;
     const key = e.file + "|" + (w.commonEventId !== undefined ? "ce" + w.commonEventId : w.troopId !== undefined ? "troop" + w.troopId + ":" + w.page : "ev" + w.eventId + ":" + w.page);
     const before = original.get(key);
+    if ((e.list || []).length <= 1 && (before === undefined || JSON.parse(before).length <= 1)) continue; // empty lists (decoration events) are noise
     if (before === undefined) found.push({ label: e.label, status: "new", list: e.list });
     else if (before !== JSON.stringify(e.list)) found.push({ label: e.label, status: "changed", list: e.list });
   }
@@ -321,7 +322,7 @@ commands.db = (project, { pos, flags }) => {
   throw new RmmzError(`Unknown db subcommand "${sub}". Use: list, get, set, add.`);
 };
 
-commands.map = (project, { pos, flags }) => {
+commands.map = async (project, { pos, flags }) => {
   const sub = pos[0] || "list";
   if (sub === "list") {
     const infos = project.mapInfos();
@@ -355,8 +356,90 @@ commands.map = (project, { pos, flags }) => {
     out(`Map #${id} created.`);
     return;
   }
+  const renderTo = async (id, file, opts = {}) => {
+    const render = await import("./lib/render.mjs");
+    const png = await import("./lib/png.mjs");
+    const r = render.renderMap(project, id, opts);
+    png.writePng(file, r.image);
+    return r;
+  };
+  if (sub === "build") {
+    const design = await import("./lib/design.mjs");
+    const file = path.resolve(need(pos[1], "blueprint file (.json)"));
+    let bp;
+    try {
+      bp = JSON.parse(fs.readFileSync(file, "utf8").replace(/^﻿/, ""));
+    } catch (e) {
+      throw new RmmzError(`Cannot read blueprint ${file}: ${e.message}`);
+    }
+    const r = design.buildBlueprint(project, bp, { baseDir: path.dirname(file) });
+    let image = null;
+    if (flags.render) image = (await renderTo(r.mapId, flags.render, { grid: !flags["no-grid"], labels: !flags["no-labels"] })) && flags.render;
+    const check = design.reachability(project, r.mapId, bp.entry ? { from: bp.entry } : {});
+    const res = commit(project, flags);
+    if (flags.json) return { ...r, render: image, reachability: { starts: check.starts, unreachable: check.unreachable, isolated: check.isolated }, ...res };
+    out(`Map #${r.mapId} ${r.created ? "created" : "rebuilt"}: ${r.width}x${r.height}, ${r.shadows} shadow tile(s), ${r.decor.length} decoration event(s)${r.decorRemoved ? ` (${r.decorRemoved} old one(s) replaced)` : ""}.`);
+    for (const w of r.warnings) out(`  WARNING ${w}`);
+    if (!check.starts.length) out("  Reachability not checked: no entry point is known yet (set \"entry\": [x, y] in the blueprint, or add a transfer into the map).");
+    else {
+      if (check.unreachable.length) out(`  WARNING unreachable from the entry: ${check.unreachable.map(e => `event #${e.id} "${e.name}" (${e.x},${e.y})`).join(", ")}`);
+      if (check.isolated) {
+        out(`  NOTE ${check.isolated} walkable tile(s) cannot be reached from the entry ("?" below; fine for staff-only areas, a mistake if a room is cut off):`);
+        out(check.grid.map((row, y) => "    " + String(y).padStart(3) + " " + row).join("\n"));
+        if (bp.entry) out(`  Same view later: rmmz map check ${r.mapId} --from ${bp.entry[0]},${bp.entry[1]}`);
+      }
+    }
+    if (image) out(`  Rendered to ${image}${flags["dry-run"] ? " (preview of the unsaved result)" : ""} — look at it before moving on.`);
+    return;
+  }
   const mapId = int(need(pos[1], "map id"), "map id");
   const map = project.map(mapId);
+  if (sub === "check") {
+    const design = await import("./lib/design.mjs");
+    const r = design.reachability(project, mapId, flags.from ? { from: xy(flags.from, "--from") } : {});
+    if (flags.json) return r;
+    out(`Map #${mapId}: ${r.reached} tile(s) reachable of ${r.walkable} walkable.`);
+    if (!r.starts.length) out("No entry point known (not the start map and no transfer leads here). Pass --from x,y.");
+    for (const s of r.starts) out(`  entry (${s.x},${s.y}) — ${s.why}`);
+    for (const s of r.invalidStarts) out(`  ERROR entry (${s.x},${s.y}) is outside the map — ${s.why}`);
+    out(r.grid.map((row, y) => String(y).padStart(3) + " " + row).join("\n"));
+    out("Legend: . reachable  # blocked  ? walkable but unreachable  E solid event  (blank) no tile");
+    for (const e of r.events) if (!e.reachable) out(`  UNREACHABLE event #${e.id} "${e.name}" (${e.x},${e.y}) [${e.kind}]`);
+    if (!r.unreachable.length && r.starts.length) out("Every interactive event can be reached.");
+    out("Based on tileset passability and solid events. Plugins that replace collision (pixel movement, collision maps) are not modelled.");
+    process.exitCode = r.unreachable.length || r.invalidStarts.length ? 1 : 0;
+    return;
+  }
+  if (sub === "copy") {
+    const design = await import("./lib/design.mjs");
+    const [x0, y0] = xy(need(pos[2], "x0,y0"));
+    const [x1, y1] = xy(need(pos[3], "x1,y1"));
+    const destId = int(need(pos[4], "destination map id"), "destination map id");
+    const [dx, dy] = xy(need(pos[5], "destination x,y"));
+    let src = map;
+    if (flags.from) {
+      const f = path.resolve(flags.from);
+      const file = fs.existsSync(f) && fs.statSync(f).isDirectory() ? path.join(f, "data", mapFileName(mapId) + ".json") : f;
+      try {
+        src = JSON.parse(fs.readFileSync(file, "utf8"));
+      } catch (e) {
+        throw new RmmzError(`Cannot read source map ${file}: ${e.message}`);
+      }
+    }
+    const r = design.copyRegion(src, x0, y0, x1, y1, project.map(destId), dx, dy);
+    const res = commit(project, flags);
+    if (flags.json) return { ...r, ...res };
+    out(`Copied a ${r.width}x${r.height} block to map #${destId} at (${dx},${dy}).${flags.from ? " The tile ids only look the same if both maps use the same tileset images." : ""}`);
+    return;
+  }
+  if (sub === "shadows") {
+    const design = await import("./lib/design.mjs");
+    const n = design.autoShadows(map);
+    const res = commit(project, flags);
+    if (flags.json) return { id: mapId, changed: n, ...res };
+    out(`${n} shadow tile(s) updated on map #${mapId}.`);
+    return;
+  }
   const tileset = (() => {
     try {
       return project.table("tileset")[map.tilesetId];
@@ -385,6 +468,22 @@ commands.map = (project, { pos, flags }) => {
       const p = ev.pages[0];
       out(`  ${e.mark} #${e.id} "${e.name}" (${e.x},${e.y}) — ${ev.pages.length} page(s); page 1: ${summarizeList(p.list)}`);
     }
+    return;
+  }
+  if (sub === "render") {
+    const render = await import("./lib/render.mjs");
+    const png = await import("./lib/png.mjs");
+    const file = need(flags.out, "--out <file.png>");
+    const r = render.renderMap(project, mapId, {
+      grid: !!flags.grid, passability: !!flags.passability, regions: !!flags.regions, events: !flags["no-events"],
+      labels: !flags["no-labels"], scale: flags.scale ? Number(flags.scale) : 1,
+    });
+    png.writePng(file, r.image);
+    const data = { id: mapId, file, width: r.image.width, height: r.image.height, tiles: `${r.width}x${r.height}`, missing: r.missing, notes: r.notes };
+    if (flags.json) return data;
+    out(`${file}: map #${mapId}, ${r.width}x${r.height} tiles, image ${r.image.width}x${r.image.height}px.`);
+    for (const m of [...r.missing, ...r.notes]) out(`  NOTE ${m}`);
+    out("Static render of tiles, shadows, parallax and each event's first page. Pictures, lighting and plugin layers only show in `rmmz playtest --screenshot`.");
     return;
   }
   if (sub === "tile") {
@@ -427,6 +526,119 @@ commands.map = (project, { pos, flags }) => {
     return;
   }
   throw new RmmzError(`Unknown map subcommand "${sub}". Use: list, show, tile, new, resize, paint.`);
+};
+
+commands.tileset = async (project, { pos, flags }) => {
+  const render = await import("./lib/render.mjs");
+  const png = await import("./lib/png.mjs");
+  const sub = pos[0] || "list";
+  const table = project.table("tileset");
+  if (sub === "list") {
+    const used = new Map();
+    for (const id of project.mapIds()) {
+      try {
+        const t = project.map(id).tilesetId;
+        used.set(t, (used.get(t) || 0) + 1);
+      } catch { /* validate reports it */ }
+    }
+    const rows = table.filter(Boolean).map(t => ({
+      id: t.id, name: t.name, mode: t.mode === 0 ? "world" : "area", maps: used.get(t.id) || 0,
+      sheets: Object.fromEntries(t.tilesetNames.map((n, i) => [render.SHEET_NAMES[i], n]).filter(([, n]) => n)),
+    }));
+    if (flags.json) return rows;
+    for (const r of rows) out(`#${String(r.id).padStart(3, "0")} "${r.name}" (${r.mode}, used by ${r.maps} map(s)): ${Object.entries(r.sheets).map(([k, v]) => `${k}=${v}`).join(" ") || "(no images)"}`);
+    return;
+  }
+  if (sub === "sheet") {
+    const id = int(need(pos[1], "tileset id"), "tileset id");
+    const dir = need(flags.out, "--out <folder for the catalog images>");
+    const cat = render.catalogSheets(project, id);
+    const only = flags.sheet ? new Set(list(flags.sheet).flatMap(s => String(s).toUpperCase().split(","))) : null;
+    const files = [];
+    for (const s of cat.sheets) {
+      if (only && !only.has(s.sheet)) continue;
+      const file = path.join(dir, `tileset${String(id).padStart(3, "0")}_${s.sheet}.png`);
+      const scale = flags.scale ? Number(flags.scale) : 1;
+      const picture = s.image.scaled(scale);
+      png.writePng(file, picture);
+      files.push({ sheet: s.sheet, source: s.source, file, tiles: s.tiles.length, width: picture.width, height: picture.height, layout: s.layout });
+    }
+    if (flags.json) return { tileset: id, name: cat.tileset.name, tileSize: cat.tileSize, files, missing: cat.missing };
+    out(`Tileset #${id} "${cat.tileset.name}" — ${cat.tileSize}px tiles`);
+    for (const f of files) out(`  ${f.sheet.padEnd(2)} ${f.file}  (${f.tiles} tiles, from ${f.source}.png; ${f.layout})`);
+    for (const m of cat.missing) out(`  MISSING ${m}`);
+    out("Label colours: green walkable, red blocked, yellow star (drawn above characters), orange partly blocked.");
+    out("Layers: A sheets go on layer 1 (ground) or 2 (ground overlay); B-E tiles go on layers 3-4.");
+    return;
+  }
+  if (sub === "preview") {
+    const id = int(need(pos[1], "tileset id"), "tileset id");
+    const file = need(flags.out, "--out <file.png>");
+    const specs = pos.slice(2).map(s => {
+      const m = /^(\d+)(?::(\d+)x(\d+))?$/.exec(s);
+      if (!m) throw new RmmzError(`Cannot read "${s}". Use <tileId> or <tileId>:<width>x<height>, e.g. 56:2x3.`);
+      return { id: Number(m[1]), w: Number(m[2] || 1), h: Number(m[3] || 1) };
+    });
+    if (!specs.length) throw new RmmzError("Give at least one block: rmmz tileset preview <id> 56:2x3 83:5x2 --out file.png");
+    for (const s of specs) if (s.id < 1536 && (s.id % 8) + s.w > 8) throw new RmmzError(`Block ${s.id}:${s.w}x${s.h} starts in column ${s.id % 8} of an 8-column sheet half and would wrap.`);
+    const r = render.previewTiles(project, id, specs, { scale: flags.scale ? Number(flags.scale) : 2 });
+    png.writePng(file, r.image);
+    if (flags.json) return { file, blocks: specs };
+    out(`${file}: ${specs.length} block(s) from tileset #${id}. Each is drawn from consecutive sheet tiles (right = id+1, down = id+8); if a block shows parts of two different things, its size or id is wrong.`);
+    return;
+  }
+  if (sub === "chars") {
+    const dir = project.path("img", "characters");
+    const all = fs.existsSync(dir) ? fs.readdirSync(dir).filter(f => /\.png$/i.test(f)).map(f => f.slice(0, -4)) : [];
+    if (!pos[1]) {
+      const grep = flags.grep ? String(flags.grep).toLowerCase() : null;
+      const rows = all.filter(n => !grep || n.toLowerCase().includes(grep)).map(n => {
+        const size = png.pngSize(path.join(dir, n + ".png"));
+        const sign = (/^[!$]+/.exec(n) || [""])[0];
+        const big = sign.includes("$");
+        return { name: n, object: sign.includes("!"), single: big, frame: size ? `${Math.floor(size.width / (big ? 3 : 12))}x${Math.floor(size.height / (big ? 4 : 8))}` : "?" };
+      });
+      if (flags.json) return rows;
+      for (const r of rows) out(`${r.name}  — ${r.single ? "1 character" : "8 characters"}, frame ${r.frame}${r.object ? ", object sheet" : ""}`);
+      out(`${rows.length} character sheet(s). \`rmmz tileset chars <name> --out <file.png>\` draws one with index/direction/pattern labels.`);
+      return;
+    }
+    const name = pos[1].replace(/\.png$/i, "");
+    const file = need(flags.out, "--out <file.png>");
+    const r = render.characterSheet(project, name);
+    png.writePng(file, r.image);
+    if (flags.json) return { name, file, ...r.geometry };
+    const ts = project.system.tileSize || 48;
+    out(`${file}: ${name} — ${r.geometry.big ? "single character" : "8 characters (index 0-7)"}, frame ${r.geometry.frameW}x${r.geometry.frameH}px (${(r.geometry.frameW / ts).toFixed(1)} x ${(r.geometry.frameH / ts).toFixed(1)} tiles). An event shows one frame: rows are direction 2/4/6/8, columns are pattern 0/1/2. The frame's bottom centre sits on the event's tile.`);
+    return;
+  }
+  if (sub === "add") {
+    const design = await import("./lib/design.mjs");
+    const images = {};
+    for (const s of render.SHEET_NAMES) if (flags[s] || flags[s.toLowerCase()]) images[s] = flags[s] || flags[s.toLowerCase()];
+    if (!Object.keys(images).length) throw new RmmzError("Give at least one sheet image: --A2 <file> --A4 <file> --A5 <file> --B <file> ... (paths are copied into img/tilesets).");
+    if (flags["dry-run"]) throw new RmmzError("tileset add copies image files and has no dry run; check the paths and run it for real.");
+    const r = design.addTileset(project, { name: flags.name, mode: flags.mode, images, cloneFlagsFrom: flags["flags-from"] ? int(flags["flags-from"], "--flags-from") : undefined });
+    const res = commit(project, flags);
+    if (flags.json) return { ...r, ...res };
+    out(`Tileset #${r.id} "${project.table("tileset")[r.id].name}" registered: ${r.names.map((n, i) => (n ? `${render.SHEET_NAMES[i]}=${n}` : null)).filter(Boolean).join(" ")}`);
+    for (const c of r.copied) out(`  copied ${c}`);
+    for (const w of r.warnings) out(`  WARNING ${w}`);
+    out(flags["flags-from"] ? "Flags were cloned." : `All tiles start walkable. Look at the catalog (\`rmmz tileset sheet ${r.id} --out <dir>\`) and set passability with \`rmmz tileset flag ${r.id} block|star|pass <ids>\`.`);
+    return;
+  }
+  if (sub === "flag") {
+    const design = await import("./lib/design.mjs");
+    const id = int(need(pos[1], "tileset id"), "tileset id");
+    const what = need(pos[2], "flag (pass, block, star, bush, ladder, counter, damage, terrain=N)");
+    const ids = design.parseTileList(need(pos[3], "tile ids such as 34-39,48,2816"));
+    const n = design.setTileFlags(project, id, ids, what);
+    const res = commit(project, flags);
+    if (flags.json) return { tileset: id, flag: what, tiles: ids.length, changed: n, ...res };
+    out(`${n} of ${ids.length} tile flag(s) changed to "${what}" on tileset #${id}.`);
+    return;
+  }
+  throw new RmmzError(`Unknown tileset subcommand "${sub}". Use: list, sheet <id> --out <dir>, chars [name --out file], add, flag.`);
 };
 
 commands.event = (project, { pos, flags }) => {
@@ -1084,6 +1296,11 @@ Inspect
   info                                   project summary
   validate [--info] [--no-assets] [--no-plugins] [--only code,...]
   map list | map show <id> [--regions|--mode layer] | map tile <id> <x,y>
+  map render <id> --out file.png [--grid --passability --regions --scale 0.5 --no-events --no-labels]
+  map check <id> [--from x,y]            can every event be reached from the entry points?
+  tileset list | tileset sheet <id> --out <dir> [--sheet B,C] [--scale 2]     labelled catalog pictures
+  tileset preview <id> <tileId>:<w>x<h> ... --out file.png     draw blocks of tiles large (which tiles form one object?)
+  tileset chars [--grep text] | tileset chars <name> --out file.png
   event list <mapId> | event show <mapId> <eventId> [--page n] [--raw]
   ce list [--all] | ce show <id>         common events
   troop list | troop show <id>
@@ -1103,6 +1320,10 @@ Change (all accept --dry-run; every write is backed up under .rmmz-backups/)
   db add <kind> [--from id] [field=value ...] | db set <kind> <id> field=value ... [--create]
   map new --name N [--width 17 --height 13 --tileset 1 --parent id --fill tileId]
   map resize <id> <w> <h> [--offset dx,dy] | map paint <id> <1-4|shadow|region> <x0,y0> <x1,y1> <tileId>
+  map build <blueprint.json> [--render file.png --no-grid --no-labels]    build a map from a text plan (references/map-design.md)
+  map copy <src> <x0,y0> <x1,y1> <dst> <x,y> [--from project|Map.json] | map shadows <id>
+  tileset add --name N --A2 file --A4 file --B file ... [--flags-from id]
+  tileset flag <id> pass|block|star|counter|bush|ladder|damage|terrain=N <ids e.g. 34-39,2816>
   event add <mapId> --at x,y [--name N --image File,index --trigger action --text "..." --speaker S]
   event move <mapId> <eventId> <x,y> | event copy <mapId> <eventId> <x,y> [--to-map id] | event delete <mapId> <eventId>
   text export [--out file] [--map ids] | text import <file> [--force]

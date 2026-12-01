@@ -18,7 +18,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
-      - run: node --test tests/core.test.mjs tests/cli.test.mjs tests/trace.test.mjs
+      - run: node --test tests/core.test.mjs tests/cli.test.mjs tests/trace.test.mjs tests/design.test.mjs
       - name: Generated reference is up to date
         shell: bash
         run: |

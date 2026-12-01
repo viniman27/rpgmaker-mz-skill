@@ -35,7 +35,7 @@ projetos e conversas em português.
 | | |
 |---|---|
 | `skills/rpgmaker-mz/SKILL.md` | A skill: fluxo de trabalho, as armadilhas que importam e quando ler cada referência |
-| `skills/rpgmaker-mz/references/` | Oito referências: anatomia do projeto, API de scripts de evento, parâmetros de cada comando de evento, códigos do banco de dados, mapas e tiles, desenvolvimento de plugins, playtest, códigos de validação |
+| `skills/rpgmaker-mz/references/` | Nove referências: anatomia do projeto, API de scripts de evento, parâmetros de cada comando de evento, códigos do banco de dados, mapas e tiles, design de mapas, desenvolvimento de plugins, playtest, códigos de validação |
 | `skills/rpgmaker-mz/scripts/rmmz.mjs` | A CLI `rmmz` (Node.js, sem `npm install`) |
 | `tests/` | Testes sobre um projeto sintético (nenhum arquivo do RPG Maker é distribuído) |
 
@@ -76,6 +76,17 @@ projetos e conversas em português.
 - Os arquivos são gravados no mesmo layout em disco que o editor usa, então os diffs
   ficam mínimos. Verificado byte a byte nos 308 arquivos de dados que vêm com o editor.
 - Listas de comandos estruturalmente inválidas são recusadas antes de qualquer gravação.
+
+**Design de mapas**
+- Imagens de catálogo numeradas de qualquer tileset, inclusive de um pacote gráfico que
+  você registra com um comando, para o agente olhar a arte e saber qual id é o quê.
+- Constrói o mapa a partir de uma planta em texto (legenda + linhas): objetos de vários
+  tiles, bordas de autotile, sombras de parede, regiões e objetos decorativos animados
+  são gerados.
+- Renderiza qualquer mapa em PNG sem rodar o jogo; o resultado bate com o desenho de
+  tiles do motor (as tabelas de autotile são conferidas contra as do próprio motor).
+- Checagem de alcance a partir das entradas, cópia de trechos entre mapas, definição de
+  passabilidade.
 
 **Plugins**
 - Gera o esqueleto de um plugin MZ com cabeçalho de anotações correto, leitura de
@@ -140,6 +151,8 @@ rmmz db add item name=Hiper-Pocao price=300
 rmmz run add-bau.mjs --dry-run    # prévia de um script de edição
 rmmz run add-bau.mjs
 rmmz trace 3 6 --item 5=1 --times 2   # simula um evento com o item 5 na mochila
+rmmz tileset sheet 3 --out arte/     # imagens numeradas do tileset 3
+rmmz map build sala.json --render arte/sala.png
 rmmz playtest --map 3 --screenshot tela.png
 rmmz restore latest               # desfaz a última gravação
 ```
@@ -170,10 +183,12 @@ mostra a missão atual na tela do mapa". A skill ensina o agente a usar as ferra
 ## Visão geral dos comandos
 
 ```
-Leitura   info · validate · map list|show|tile · event list|show · ce list|show ·
+Leitura   info · validate · map list|show|tile|render|check · tileset list|sheet|chars ·
+          event list|show · ce list|show ·
           troop list|show · db list|get · switch|variable list · refs · find · assets ·
           plugin list|info|params|lint
-Alteração switch|variable new|name · db add|set · map new|resize|paint ·
+Alteração switch|variable new|name · db add|set · map new|resize|paint|build|copy|shadows ·
+          tileset add|flag ·
           event add|move|copy|delete · text export|import ·
           plugin new|add|remove|enable|disable|move|set · run · restore
 Teste     trace · playtest
@@ -197,9 +212,12 @@ Teste     trace · playtest
 
 ## Limites
 
-- A pintura de tiles cobre preenchimentos, retângulos, regiões e bordas de autotile. Não
-  substitui o editor para arte de mapa detalhada, sombras automáticas ou o pareamento
-  parede/topo do A4.
+- A construção de mapas trabalha a partir de uma planta e de olhar os renders; não
+  modela colisão de plugins de movimento por pixel ou mapa de colisão, e o render
+  estático não mostra pictures, iluminação nem camadas desenhadas por plugin (a captura
+  do playtest mostra).
+- Pacotes gráficos são licença sua. A ferramenta copia as imagens de tileset para o
+  projeto que você indicar e para nenhum outro lugar.
 - A análise estática enxerga comandos de evento, condições de página, campos do banco e
   ids literais em scripts. O que um plugin faz por dentro fica invisível para ela.
 - O playtest não joga batalhas nem julga se um evento é divertido, só se ele roda.

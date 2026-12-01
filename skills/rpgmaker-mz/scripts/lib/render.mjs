@@ -1,0 +1,499 @@
+// Tile rendering without the engine: draws tiles, autotiles, shadows, events and
+// whole maps into PNG images, and builds labelled catalog sheets of a tileset so
+// an agent can look at the art and learn which id is what.
+//
+// The autotile assembly follows Tilemap._addAutotile / _addNormalTile in
+// rmmz_core.js; the quarter-tile tables are derived from neighbour semantics and
+// checked against the engine's own tables in the test suite.
+
+import fs from "node:fs";
+import { Image, readPng } from "./png.mjs";
+import { RmmzError } from "./project.mjs";
+import { TILE, autotileKind, autotileShape, autotileType, makeAutotileId, floorShape, wallShape, waterfallShape, getTile, passableMask } from "./maps.mjs";
+
+// ---- autotile quarter tables ----------------------------------------------
+
+const pick = (edge, first) => (edge ? (first ? 0 : 3) : first ? 2 : 1);
+
+function floorQuarters(n) {
+  const q = (x, y) => {
+    const edgeH = x === 0 ? n.l : n.r;
+    const edgeV = y === 0 ? n.t : n.b;
+    const corner = x === 0 ? (y === 0 ? n.tl : n.bl) : y === 0 ? n.tr : n.br;
+    if (!edgeH && !edgeV) return corner ? [2 + x, y] : [x === 0 ? 2 : 1, y === 0 ? 4 : 3];
+    return [pick(edgeH, x === 0), edgeV ? (y === 0 ? 2 : 5) : y === 0 ? 4 : 3];
+  };
+  return [q(0, 0), q(1, 0), q(0, 1), q(1, 1)];
+}
+function wallQuarters(n) {
+  const q = (x, y) => [pick(x === 0 ? n.l : n.r, x === 0), pick(y === 0 ? n.t : n.b, y === 0)];
+  return [q(0, 0), q(1, 0), q(0, 1), q(1, 1)];
+}
+function waterfallQuarters(n) {
+  const q = (x, y) => [pick(x === 0 ? n.l : n.r, x === 0), y];
+  return [q(0, 0), q(1, 0), q(0, 1), q(1, 1)];
+}
+
+function buildTables() {
+  const floor = [];
+  for (let bits = 0; bits < 256; bits++) {
+    const n = { l: !!(bits & 1), t: !!(bits & 2), r: !!(bits & 4), b: !!(bits & 8) };
+    n.tl = !n.l && !n.t && !!(bits & 16);
+    n.tr = !n.r && !n.t && !!(bits & 32);
+    n.br = !n.r && !n.b && !!(bits & 64);
+    n.bl = !n.l && !n.b && !!(bits & 128);
+    floor[floorShape(n)] = floorQuarters(n);
+  }
+  // Shape 47 is never produced by neighbours; the engine draws the sheet's thumbnail for it.
+  floor[47] = [[0, 0], [1, 0], [0, 1], [1, 1]];
+  const wall = [];
+  for (let bits = 0; bits < 16; bits++) {
+    const n = { l: !!(bits & 1), t: !!(bits & 2), r: !!(bits & 4), b: !!(bits & 8) };
+    wall[wallShape(n)] = wallQuarters(n);
+  }
+  const waterfall = [];
+  for (let bits = 0; bits < 4; bits++) {
+    const n = { l: !!(bits & 1), r: !!(bits & 2) };
+    waterfall[waterfallShape(n)] = waterfallQuarters(n);
+  }
+  return { floor, wall, waterfall };
+}
+export const AUTOTILE_TABLES = buildTables();
+
+// ---- tileset images --------------------------------------------------------
+
+export const SHEET_NAMES = ["A1", "A2", "A3", "A4", "A5", "B", "C", "D", "E"];
+
+export class TilesetArt {
+  constructor(project, tileset) {
+    if (!tileset) throw new RmmzError("Tileset does not exist.");
+    this.project = project;
+    this.tileset = tileset;
+    this.size = project.system.tileSize || 48;
+    this._images = new Array(9).fill(undefined);
+    this.missing = [];
+  }
+  image(slot) {
+    if (this._images[slot] !== undefined) return this._images[slot];
+    const name = this.tileset.tilesetNames[slot];
+    let img = null;
+    if (name) {
+      const file = this.project.path("img", "tilesets", name + ".png");
+      if (fs.existsSync(file)) img = readPng(file);
+      else this.missing.push(`img/tilesets/${name}.png`);
+    }
+    this._images[slot] = img;
+    return img;
+  }
+  flag(tileId) {
+    return this.tileset.flags[tileId] | 0;
+  }
+
+  /** Draw one tile id at (dx, dy). Unknown or unavailable tiles are skipped. */
+  draw(dst, tileId, dx, dy) {
+    if (!tileId) return;
+    const w = this.size;
+    if (tileId >= TILE.A1) return this._autotile(dst, tileId, dx, dy);
+    const slot = tileId >= TILE.A5 ? 4 : 5 + Math.floor(tileId / 256);
+    const img = this.image(slot);
+    if (!img) return;
+    const sx = ((Math.floor(tileId / 128) % 2) * 8 + (tileId % 8)) * w;
+    const sy = (Math.floor((tileId % 256) / 8) % 16) * w;
+    dst.blit(img, sx, sy, w, w, dx, dy);
+  }
+
+  _autotile(dst, tileId, dx, dy) {
+    const kind = autotileKind(tileId);
+    const shape = autotileShape(tileId);
+    const tx = kind % 8;
+    const ty = Math.floor(kind / 8);
+    let slot = 0;
+    let bx = 0;
+    let by = 0;
+    let table = AUTOTILE_TABLES.floor;
+    let isTable = false;
+    if (kind < 16) {
+      if (kind === 0) [bx, by] = [0, 0];
+      else if (kind === 1) [bx, by] = [0, 3];
+      else if (kind === 2) [bx, by] = [6, 0];
+      else if (kind === 3) [bx, by] = [6, 3];
+      else {
+        bx = Math.floor(tx / 4) * 8;
+        by = ty * 6 + (Math.floor(tx / 2) % 2) * 3;
+        if (kind % 2 === 1) {
+          bx += 6;
+          table = AUTOTILE_TABLES.waterfall;
+        }
+      }
+    } else if (kind < 48) {
+      slot = 1;
+      bx = tx * 2;
+      by = (ty - 2) * 3;
+      isTable = !!(this.flag(tileId) & 0x80);
+    } else if (kind < 80) {
+      slot = 2;
+      bx = tx * 2;
+      by = (ty - 6) * 2;
+      table = AUTOTILE_TABLES.wall;
+    } else {
+      slot = 3;
+      bx = tx * 2;
+      by = Math.floor((ty - 10) * 2.5 + (ty % 2 === 1 ? 0.5 : 0));
+      if (ty % 2 === 1) table = AUTOTILE_TABLES.wall;
+    }
+    const img = this.image(slot);
+    const quarters = table[shape];
+    if (!img || !quarters) return;
+    const h = this.size / 2;
+    for (let i = 0; i < 4; i++) {
+      const [qsx, qsy] = quarters[i];
+      const sx = (bx * 2 + qsx) * h;
+      const sy = (by * 2 + qsy) * h;
+      const ox = dx + (i % 2) * h;
+      const oy = dy + Math.floor(i / 2) * h;
+      if (isTable && (qsy === 1 || qsy === 5)) {
+        const qsx2 = qsy === 1 ? (4 - qsx) % 4 : qsx;
+        dst.blit(img, (bx * 2 + qsx2) * h, (by * 2 + 3) * h, h, h, ox, oy);
+        dst.blit(img, sx, sy, h, h / 2, ox, oy + h / 2);
+      } else {
+        dst.blit(img, sx, sy, h, h, ox, oy);
+      }
+    }
+  }
+}
+
+// ---- catalog sheets --------------------------------------------------------
+
+const BG = [58, 60, 78, 255];
+const LINE = [92, 96, 120, 255];
+const PASS_COLORS = { pass: [150, 255, 160, 255], block: [255, 130, 120, 255], star: [255, 230, 110, 255], partial: [255, 180, 90, 255] };
+
+export function flagKind(flag) {
+  if (flag & 0x10) return "star";
+  const p = flag & 0x0f;
+  return p === 0 ? "pass" : p === 0x0f ? "block" : "partial";
+}
+
+/**
+ * Labelled pictures of every sheet of a tileset: [{ sheet, file name hint, image, tiles: [...] }].
+ * Label colour tells the passability flag: green walkable, red blocked, yellow
+ * "star" (drawn above characters), orange partly blocked.
+ */
+export function catalogSheets(project, tilesetId) {
+  const tileset = project.table("tileset")[tilesetId];
+  if (!tileset) throw new RmmzError(`Tileset #${tilesetId} does not exist.`);
+  const art = new TilesetArt(project, tileset);
+  const size = art.size;
+  const sheets = [];
+  const LABEL = 12;
+
+  // B..E and A5: plain grids that mirror the source image layout
+  const plain = (slot, base, cols, rows, idAt) => {
+    const src = art.image(slot);
+    if (!src) return;
+    const cw = size + 1;
+    const ch = size + LABEL + 1;
+    const img = new Image(cols * cw + 1, rows * ch + 1);
+    img.fill(0, 0, img.width, img.height, BG);
+    const tiles = [];
+    for (let row = 0; row < rows; row++) {
+      for (let col = 0; col < cols; col++) {
+        const id = idAt(col, row);
+        const x = col * cw + 1;
+        const y = row * ch + 1;
+        const sx = ((Math.floor(id / 128) % 2) * 8 + (id % 8)) * size;
+        const sy = (Math.floor((id % 256) / 8) % 16) * size;
+        if (src.isEmpty(sx, sy, size, size)) continue;
+        art.draw(img, id, x, y);
+        const kind = flagKind(art.flag(id));
+        img.text(String(id), x + 1, y + size + 3, PASS_COLORS[kind], 1, null);
+        tiles.push({ id, sheet: SHEET_NAMES[slot], col, row, flag: kind });
+      }
+    }
+    for (let c = 0; c <= cols; c++) img.fill(c * cw, 0, 1, img.height, LINE);
+    for (let r = 0; r <= rows; r++) img.fill(0, r * ch, img.width, 1, LINE);
+    sheets.push({ sheet: SHEET_NAMES[slot], source: tileset.tilesetNames[slot], image: img, tiles, layout: `${cols} columns x ${rows} rows, laid out like the source image` });
+    void base;
+  };
+  plain(4, TILE.A5, 8, 16, (col, row) => TILE.A5 + row * 8 + col);
+  for (let s = 5; s <= 8; s++) {
+    const base = (s - 5) * 256;
+    plain(s, base, 16, 16, (col, row) => base + (col < 8 ? row * 8 + col : 128 + row * 8 + (col - 8)));
+  }
+
+  // Autotiles: one sample patch per kind, drawn with real borders
+  const auto = (slot, firstKind, count) => {
+    const src = art.image(slot);
+    if (!src) return;
+    const cols = 8;
+    const rows = Math.ceil(count / cols);
+    const patch = 3;
+    const cw = patch * size + 8;
+    const ch = patch * size + LABEL + 8;
+    const img = new Image(cols * cw + 1, rows * ch + 1);
+    img.fill(0, 0, img.width, img.height, BG);
+    const tiles = [];
+    for (let k = 0; k < count; k++) {
+      const kind = firstKind + k;
+      const type = autotileType(kind);
+      const x0 = (k % cols) * cw + 4;
+      const y0 = Math.floor(k / cols) * ch + 4;
+      const probe = new Image(size, size);
+      art.draw(probe, makeAutotileId(kind, 0), 0, 0);
+      if (probe.isEmpty(0, 0, size, size)) continue;
+      for (let py = 0; py < patch; py++) {
+        for (let px = 0; px < patch; px++) {
+          const n = { l: px === 0, r: px === patch - 1, t: py === 0, b: py === patch - 1, tl: false, tr: false, br: false, bl: false };
+          const shape = type === "floor" ? floorShape(n) : type === "wall" ? wallShape(n) : waterfallShape(n);
+          art.draw(img, makeAutotileId(kind, shape), x0 + px * size, y0 + py * size);
+        }
+      }
+      const id = makeAutotileId(kind, 0);
+      const fk = flagKind(art.flag(id));
+      img.text(`${id} ${type === "floor" ? "" : type.toUpperCase()}`, x0, y0 + patch * size + 3, PASS_COLORS[fk], 1, null);
+      tiles.push({ id, sheet: SHEET_NAMES[slot], kind, type, flag: fk });
+    }
+    for (let c = 0; c <= cols; c++) img.fill(c * cw, 0, 1, img.height, LINE);
+    for (let r = 0; r <= rows; r++) img.fill(0, r * ch, img.width, 1, LINE);
+    sheets.push({ sheet: SHEET_NAMES[slot], source: tileset.tilesetNames[slot], image: img, tiles, layout: "one 3x3 sample island per autotile kind; the number is the id to paint with" });
+  };
+  auto(0, 0, 16);
+  auto(1, 16, 32);
+  auto(2, 48, 32);
+  auto(3, 80, 48);
+  const order = ["A1", "A2", "A3", "A4", "A5", "B", "C", "D", "E"];
+  sheets.sort((a, b) => order.indexOf(a.sheet) - order.indexOf(b.sheet));
+  return { tileset, sheets, missing: art.missing, tileSize: size };
+}
+
+/**
+ * "Palette test": draw blocks of consecutive sheet tiles at 2x so it is obvious
+ * which tiles form one object. specs: [{ id, w, h }].
+ */
+export function previewTiles(project, tilesetId, specs, { scale = 2 } = {}) {
+  const tileset = project.table("tileset")[tilesetId];
+  if (!tileset) throw new RmmzError(`Tileset #${tilesetId} does not exist.`);
+  const art = new TilesetArt(project, tileset);
+  const size = art.size;
+  const gap = 10;
+  const label = 14;
+  const blocks = specs.map(s => ({ ...s, pw: s.w * size * scale, ph: s.h * size * scale }));
+  const rowWidth = 1200;
+  let x = gap;
+  let y = gap;
+  let rowH = 0;
+  for (const b of blocks) {
+    if (x + b.pw + gap > rowWidth && x > gap) {
+      x = gap;
+      y += rowH + label + gap;
+      rowH = 0;
+    }
+    b.x = x;
+    b.y = y;
+    x += b.pw + gap;
+    rowH = Math.max(rowH, b.ph);
+  }
+  const width = Math.max(...blocks.map(b => b.x + b.pw + gap));
+  const img = new Image(width, y + rowH + label + gap);
+  img.fill(0, 0, img.width, img.height, BG);
+  for (const b of blocks) {
+    const tile = new Image(b.w * size, b.h * size);
+    for (let dy = 0; dy < b.h; dy++) {
+      for (let dx = 0; dx < b.w; dx++) {
+        const id = b.id >= TILE.A1 ? b.id : b.id + dx + dy * 8;
+        art.draw(tile, id, dx * size, dy * size);
+      }
+    }
+    img.blit(tile.scaled(scale), 0, 0, b.pw, b.ph, b.x, b.y);
+    for (let dx = 1; dx < b.w; dx++) img.fill(b.x + dx * size * scale, b.y, 1, b.ph, [255, 255, 255, 50]);
+    for (let dy = 1; dy < b.h; dy++) img.fill(b.x, b.y + dy * size * scale, b.pw, 1, [255, 255, 255, 50]);
+    img.outline(b.x - 1, b.y - 1, b.pw + 2, b.ph + 2, LINE);
+    img.text(`${b.id} ${b.w}x${b.h}`, b.x, b.y + b.ph + 4, [255, 255, 255, 255], 2, null);
+  }
+  return { image: img, missing: art.missing };
+}
+
+// ---- character sheets ------------------------------------------------------
+
+/** Frame geometry of a character sheet, by the engine's file-name rules. */
+export function characterGeometry(name, img) {
+  // The engine reads the leading run of ! and $: "$" = one big character per file,
+  // "!" = object (not shifted up 6 px, ignores bush).
+  const sign = (/^[!$]+/.exec(name.split("/").pop()) || [""])[0];
+  const big = sign.includes("$");
+  const cols = big ? 3 : 12;
+  const rows = big ? 4 : 8;
+  return { big, frameW: Math.floor(img.width / cols), frameH: Math.floor(img.height / rows), characters: big ? 1 : 8, object: sign.includes("!") };
+}
+
+/**
+ * Contact sheet of a character file: every direction row and pattern, labelled
+ * with the characterIndex / direction / pattern values an event page needs.
+ */
+export function characterSheet(project, name) {
+  const file = project.path("img", "characters", name + ".png");
+  if (!fs.existsSync(file)) throw new RmmzError(`img/characters/${name}.png does not exist.`);
+  const src = readPng(file);
+  const g = characterGeometry(name, src);
+  const pad = 14;
+  const img = new Image(src.width + 40, src.height + pad * (g.big ? 1 : 2) + 8);
+  img.fill(0, 0, img.width, img.height, BG);
+  img.blit(src, 0, 0, src.width, src.height, 36, pad);
+  const dirs = [2, 4, 6, 8];
+  const blocks = g.big ? [[0, 0]] : [[0, 0], [1, 0], [2, 0], [3, 0], [0, 1], [1, 1], [2, 1], [3, 1]];
+  blocks.forEach(([bx, by], index) => {
+    const x = 36 + bx * g.frameW * 3;
+    const y = pad + by * g.frameH * 4;
+    // Faint tile grid inside each frame, anchored like the engine anchors the sprite:
+    // the frame's bottom centre is the middle of the event's tile.
+    const ts = project.system.tileSize || 48;
+    for (let f = 0; f < 12; f++) {
+      const fx = x + (f % 3) * g.frameW;
+      const fy = y + Math.floor(f / 3) * g.frameH;
+      const cx = fx + Math.floor(g.frameW / 2);
+      for (let vx = cx - ts / 2; vx > fx; vx -= ts) img.fill(Math.round(vx), fy, 1, g.frameH, [255, 255, 255, 40]);
+      for (let vx = cx + ts / 2; vx < fx + g.frameW; vx += ts) img.fill(Math.round(vx), fy, 1, g.frameH, [255, 255, 255, 40]);
+      for (let hy = fy + g.frameH - ts; hy > fy; hy -= ts) img.fill(fx, hy, g.frameW, 1, [255, 255, 255, 40]);
+      img.outline(cx - ts / 2, fy + g.frameH - ts, ts, ts, [120, 255, 120, 110]);
+      img.outline(fx, fy, g.frameW, g.frameH, [92, 96, 120, 160]);
+    }
+    img.outline(x, y, g.frameW * 3, g.frameH * 4, LINE);
+    img.text(`INDEX ${index}`, x + 2, y + 2, [255, 255, 255, 255], 1);
+    if (bx === 0) dirs.forEach((d, r) => img.text(`DIR ${d}`, 2, y + r * g.frameH + Math.floor(g.frameH / 2), [200, 220, 255, 255], 1));
+  });
+  for (let p = 0; p < 3; p++) img.text(`PAT ${p}`, 36 + p * g.frameW + 2, 3, [200, 220, 255, 255], 1);
+  return { image: img, geometry: g, width: src.width, height: src.height };
+}
+
+// ---- map rendering ---------------------------------------------------------
+
+/**
+ * Render a map to an image.
+ * opts: { grid, labels, events, regions, passability, scale, parallax }
+ */
+export function renderMap(project, mapId, opts = {}) {
+  const map = project.map(mapId);
+  const tileset = project.table("tileset")[map.tilesetId];
+  if (!tileset) throw new RmmzError(`Map ${mapId} uses tileset #${map.tilesetId}, which does not exist.`);
+  const art = new TilesetArt(project, tileset);
+  const size = art.size;
+  const margin = opts.grid ? 18 : 0;
+  const img = new Image(map.width * size + margin, map.height * size + margin);
+  img.fill(0, 0, img.width, img.height, [0, 0, 0, 255]);
+  const notes = [];
+
+  if (opts.parallax !== false && map.parallaxName) {
+    const file = project.path("img", "parallaxes", map.parallaxName + ".png");
+    if (fs.existsSync(file)) {
+      const px = readPng(file);
+      for (let y = 0; y < map.height * size; y += px.height) for (let x = 0; x < map.width * size; x += px.width) img.blit(px, 0, 0, Math.min(px.width, map.width * size - x), Math.min(px.height, map.height * size - y), margin + x, margin + y);
+    } else notes.push(`parallax img/parallaxes/${map.parallaxName}.png not found`);
+  }
+
+  const stars = [];
+  for (let z = 0; z < 4; z++) {
+    for (let y = 0; y < map.height; y++) {
+      for (let x = 0; x < map.width; x++) {
+        const id = getTile(map, x, y, z);
+        if (!id) continue;
+        if (art.flag(id) & 0x10 && z >= 2) stars.push([id, x, y]);
+        else art.draw(img, id, margin + x * size, margin + y * size);
+      }
+    }
+    if (z === 1) {
+      // shadows sit between the ground layers and the upper tiles
+      for (let y = 0; y < map.height; y++) {
+        for (let x = 0; x < map.width; x++) {
+          const bits = getTile(map, x, y, 4) & 0x0f;
+          for (let i = 0; i < 4; i++) if (bits & (1 << i)) img.fill(margin + x * size + (i % 2) * (size / 2), margin + y * size + Math.floor(i / 2) * (size / 2), size / 2, size / 2, [0, 0, 0, 128]);
+        }
+      }
+    }
+  }
+
+  const eventMarks = [];
+  if (opts.events !== false) {
+    const sheets = new Map();
+    const evs = (map.events || []).filter(Boolean).sort((a, b) => a.y - b.y);
+    for (const ev of evs) {
+      const page = ev.pages[0];
+      const g = page && page.image;
+      const cx = margin + ev.x * size;
+      const cy = margin + ev.y * size;
+      let drawn = false;
+      if (g && g.tileId > 0) {
+        art.draw(img, g.tileId, cx, cy);
+        drawn = true;
+      } else if (g && g.characterName) {
+        if (!sheets.has(g.characterName)) {
+          const f = project.path("img", "characters", g.characterName + ".png");
+          let loaded = null;
+          if (!fs.existsSync(f)) notes.push(`img/characters/${g.characterName}.png not found`);
+          else {
+            try {
+              loaded = readPng(f);
+            } catch (e) {
+              notes.push(`img/characters/${g.characterName}.png could not be read (${e.message})`);
+            }
+          }
+          sheets.set(g.characterName, loaded);
+        }
+        const sheet = sheets.get(g.characterName);
+        if (sheet && sheet.width > 3) {
+          const geo = characterGeometry(g.characterName, sheet);
+          const bx = geo.big ? 0 : (g.characterIndex % 4) * 3;
+          const by = geo.big ? 0 : Math.floor(g.characterIndex / 4) * 4;
+          const sx = (bx + (g.pattern ?? 1)) * geo.frameW;
+          const sy = (by + (g.direction - 2) / 2) * geo.frameH;
+          const shift = geo.object ? 0 : 6;
+          img.blit(sheet, sx, sy, geo.frameW, geo.frameH, cx + Math.floor((size - geo.frameW) / 2), cy + size - geo.frameH - shift);
+          drawn = true;
+        }
+      }
+      eventMarks.push({ ev, cx, cy, drawn });
+    }
+  }
+  for (const [id, x, y] of stars) art.draw(img, id, margin + x * size, margin + y * size);
+
+  if (opts.passability) {
+    for (let y = 0; y < map.height; y++) {
+      for (let x = 0; x < map.width; x++) {
+        const mask = passableMask(map, tileset.flags, x, y);
+        if (mask === 0) img.fill(margin + x * size, margin + y * size, size, size, [255, 40, 40, 90]);
+        else if (mask !== 15) img.fill(margin + x * size, margin + y * size, size, size, [255, 170, 40, 80]);
+      }
+    }
+  }
+  if (opts.regions) {
+    for (let y = 0; y < map.height; y++) {
+      for (let x = 0; x < map.width; x++) {
+        const r = getTile(map, x, y, 5);
+        if (!r) continue;
+        const hue = [(r * 67) % 256, (r * 131) % 256, (r * 199) % 256];
+        img.fill(margin + x * size, margin + y * size, size, size, [...hue, 90]);
+        img.text(String(r), margin + x * size + 3, margin + y * size + size - 9, [255, 255, 255, 255], 1);
+      }
+    }
+  }
+  if (opts.grid) {
+    for (let x = 0; x <= map.width; x++) img.fill(margin + x * size, margin, 1, map.height * size, [255, 255, 255, 60]);
+    for (let y = 0; y <= map.height; y++) img.fill(margin, margin + y * size, map.width * size, 1, [255, 255, 255, 60]);
+    img.fill(0, 0, img.width, margin, [20, 20, 28, 255]);
+    img.fill(0, 0, margin, img.height, [20, 20, 28, 255]);
+    for (let x = 0; x < map.width; x++) img.text(String(x), margin + x * size + Math.floor(size / 2) - 4, 4, [255, 255, 255, 255], 2, null);
+    for (let y = 0; y < map.height; y++) img.text(String(y), 1, margin + y * size + Math.floor(size / 2) - 5, [255, 255, 255, 255], 2, null);
+  }
+  if (opts.labels !== false && opts.events !== false) {
+    for (const { ev, cx, cy, drawn } of eventMarks) {
+      if (!drawn) img.outline(cx + 2, cy + 2, size - 4, size - 4, [90, 220, 255, 255]);
+      img.text(`E${ev.id}`, cx + 3, cy + 3, [90, 235, 255, 255], 2);
+    }
+  }
+  const start = project.system.startMapId === mapId ? { x: project.system.startX, y: project.system.startY } : null;
+  if (start && opts.labels !== false) {
+    img.outline(margin + start.x * size + 1, margin + start.y * size + 1, size - 2, size - 2, [120, 255, 120, 255]);
+    img.text("START", margin + start.x * size + 3, margin + start.y * size + size - 9, [120, 255, 120, 255], 1);
+  }
+  const out = opts.scale && opts.scale !== 1 ? img.scaled(opts.scale) : img;
+  return { image: out, width: map.width, height: map.height, tileSize: size, missing: art.missing, notes };
+}
