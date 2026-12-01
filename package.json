@@ -7,7 +7,7 @@
   "license": "MIT",
   "engines": { "node": ">=18" },
   "scripts": {
-    "test": "node --test tests/core.test.mjs tests/cli.test.mjs tests/trace.test.mjs tests/design.test.mjs tests/analysis.test.mjs",
+    "test": "node --test tests/core.test.mjs tests/cli.test.mjs tests/trace.test.mjs tests/design.test.mjs tests/analysis.test.mjs tests/blueprint.test.mjs",
     "docs": "node skills/rpgmaker-mz/scripts/rmmz.mjs doc commands > skills/rpgmaker-mz/references/event-commands.md"
   }
 }

@@ -112,14 +112,18 @@ Steps run in the order of the table. Anything not covered is a few lines of `--e
   `require is not defined`: that is a true statement about the web build, and a reason
   to use the nwjs runner for desktop-only games.
 
-**Saves are blocked by default.** A project with autosave on (`System.optAutosave`)
-saves on every map transfer, and with the nwjs runner that would overwrite the
-developer's real autosave slot in `save/`. So after boot the playtest replaces
-`StorageManager.saveObject` with a no-op: saves, the global save index and config are
-not written, and the report says how many writes were blocked. In-game save screens
-appear to succeed but nothing reaches disk. Pass `--allow-save` only when the point of
-the test is saving and loading, and tell the user first: with the nwjs runner it writes
-into the project's `save/` folder.
+A whole-map picture waits for the map's own tint, fade and weather to settle before it
+starts capturing; if a map sets its mood later than that (a parallel event with waits),
+add `--settle <frames>`.
+
+**Saves never reach the disk by default.** A project with autosave on
+(`System.optAutosave`) saves on every map transfer, and with the nwjs runner that would
+overwrite the developer's real autosave slot in `save/`. So after boot the playtest
+redirects `StorageManager` to memory: the game's own save and load code runs,
+serialisation included, and saving then loading works within the session (that is what
+the `saveLoad` step uses), but no file is written. Existing save files can still be
+read. Pass `--allow-save` only when real save files are the point, and tell the user
+first: with the nwjs runner it writes into the project's `save/` folder.
 
 ## Scripted runs with `--script`
 
@@ -163,6 +167,8 @@ PASS
 | `{ "interact": eventId or "event name", "choices": [0, 1], "inputs": [5] }` | **The real test.** Walk to the event the way a player would (onto it, next to it, or across a counter), face it, press OK, then play it out: every message is recorded and confirmed, choices are answered from the list in order (the default choice when the list runs out, `"cancel"` to cancel), number inputs from `inputs`. Fails, saying what it tried, when no reachable spot triggers the event |
 | `{ "talk": eventId, "choices": [...] }` | Start the event's active page directly, wherever the player is, and play it out. Tests the logic only; it passes even when a player could never reach or trigger the event |
 | `{ "commonEvent": id, "choices": [...] }` | Run a common event the same way |
+| `{ "battle": troopId, "expect": "win" }` | Fight that troop with every actor on auto-battle. Reports the outcome (win, escape, lose, game over), the number of turns and the party's HP afterwards; `expect` makes it an assertion. `"canEscape": true`, `"maxTurns"`, `"timeout"` (seconds) |
+| `{ "saveLoad": 1 }` | Save to that slot and load it back through the game's own save code, then continue. State that does not survive (plugin data kept outside the saved objects, class instances that cannot be restored) shows up in the `expect` that follows |
 | `{ "walk": [x, y] }` | Walk to that tile along a route found with the game's own collision (pixel steps under a pixel-movement plugin). Fails when there is no route. Touch events on the way trigger for real and are played out |
 | `{ "press": "ok" }` | One short key tap (about 3 frames): ok, cancel, shift, up, down, left, right, pageup, pagedown. A direction tap moves one step, which is a few pixels under pixel movement; use `walk` / `interact` to get somewhere |
 | `{ "advance": true, "choices": [...] }` | Play out whatever is currently running |
@@ -277,8 +283,9 @@ Handy probes: `$gameMap.event(id).findProperPageIndex()` (which page is active, 
 ## Limits
 
 - It cannot judge fun, pacing or whether a puzzle is solvable.
-- Battles are not played automatically. `--eval "BattleManager.setup(troopId, true, false); SceneManager.push(Scene_Battle)"`
-  followed by `--wait` at least proves a troop loads.
+- Battles are fought on auto-battle only (`rmmz playtest --battle <troopId>`, or the
+  `battle` step): that shows whether a troop is winnable by brute force and how long it
+  takes, not how it plays with real tactics.
 - Audio is not verified beyond "the file exists and decodes without a logged error".
 - The editor's Battle Test and Event Test use temporary `Test_*.json` files written by
   the editor and are not reproduced.

@@ -80,6 +80,9 @@ PASS: no errors.
   borders, wall shadows, regions and animated decoration objects are generated.
 - Render any map to PNG without running the game; the output matches the engine's
   tile drawing (the autotile tables are checked against the engine's own).
+- Rooms and doors as blueprint primitives, simple interactive events and passability
+  flags in the plan, an optional helper plugin for pixel offsets (clutter and seated
+  figures off the grid).
 - Reachability check from the entry points, copy regions between maps, set
   passability flags.
 
@@ -90,6 +93,9 @@ PASS: no errors.
   a git commit or a backup.
 - `rmmz plugin conflicts`: engine methods that one plugin replaces after another changed them.
 - `rmmz fix`: repairs the findings that have exactly one right answer.
+- `rmmz deploy-check`: leftovers, development settings, unlisted maps and asset problems
+  before shipping. `rmmz notes`: the notetags in use. `rmmz map register`: adopt a map file
+  the editor does not list.
 - Writes are refused when a file changed on disk after it was read (the editor saved
   in the meantime), so neither side silently loses work.
 
@@ -98,6 +104,8 @@ PASS: no errors.
   registration.
 - Lint: syntax, annotation types and defaults, `@command` versus `registerCommand`,
   plugin-name mismatches, `@base`/`@orderAfter` against the real load order.
+- `rmmz plugin check`: runs a plugin's load-time code against stand-ins for the engine to
+  catch load errors, unregistered commands and misspelt parameter names.
 - Manage `js/plugins.js`: add, remove, enable, reorder, read parameters fully decoded
   (nested structs and arrays), set them.
 
@@ -108,6 +116,8 @@ PASS: no errors.
 - `rmmz playtest --script` runs a scripted session in the real engine: set state, talk
   to events, answer choices, walk, and assert switches, variables, items, active event
   pages and the text that was shown. It prints the full transcript.
+- Scripted steps also fight a troop on auto-battle and save/load through the game's own
+  code (in memory, never touching your save files).
 - `rmmz map check --runtime` asks the running game which tiles are passable, so
   pixel-movement and collision-map plugins are accounted for; `rmmz text check`
   measures every message line with the game's own font and message window.

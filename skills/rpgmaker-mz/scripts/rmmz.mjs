@@ -17,7 +17,7 @@ import * as builder from "./lib/builder.mjs";
 
 const BOOLEAN_FLAGS = new Set([
   "json", "dry-run", "force", "info", "no-assets", "no-plugins", "help", "enable", "first", "last", "create",
-  "new-game", "tour", "advance", "headed", "all", "unused", "regions", "no-backup", "strict", "version", "allow-save", "regex", "raw", "grid", "passability", "no-events", "no-labels", "no-grid", "overwrite-newer", "runtime", "database", "split",
+  "new-game", "tour", "advance", "headed", "all", "unused", "regions", "no-backup", "strict", "version", "allow-save", "regex", "raw", "grid", "passability", "no-events", "no-labels", "no-grid", "overwrite-newer", "runtime", "database", "split", "echo",
 ]);
 
 function parseArgs(argv) {
@@ -395,6 +395,15 @@ commands.map = async (project, { pos, flags }) => {
     png.writePng(file, r.image);
     return r;
   };
+  if (sub === "register") {
+    const { registerMap } = await import("./lib/analysis.mjs");
+    const id = int(need(pos[1], "map id"), "map id");
+    const info = registerMap(project, id, { name: flags.name, parentId: flags.parent ? int(flags.parent, "--parent") : 0 });
+    const res = commit(project, flags);
+    if (flags.json) return { ...info, ...res };
+    out(`Map #${id} is now in the map list as "${info.name}". The editor will show it the next time the project is opened.`);
+    return;
+  }
   if (sub === "build") {
     const design = await import("./lib/design.mjs");
     const file = path.resolve(need(pos[1], "blueprint file (.json)"));
@@ -422,6 +431,11 @@ commands.map = async (project, { pos, flags }) => {
         out(check.grid.map((row, y) => "    " + String(y).padStart(3) + " " + row).join("\n"));
         if (bp.entry) out(`  Same view later: rmmz map check ${r.mapId} --from ${bp.entry[0]},${bp.entry[1]}`);
       }
+    }
+    if (flags["dry-run"] || flags.echo) {
+      const flagsOf = project.table("tileset")[project.map(r.mapId).tilesetId]?.flags || [];
+      out("  Plan as built (static passability: . walkable, # blocked, letters = events):");
+      out(maps.renderAscii(project.map(r.mapId), { flags: flagsOf }).text.split("\n").map(l => "    " + l).join("\n"));
     }
     if (image) out(`  Rendered to ${image}${flags["dry-run"] ? " (preview of the unsaved result)" : ""} — look at it before moving on.`);
     return;
@@ -472,6 +486,18 @@ commands.map = async (project, { pos, flags }) => {
     out(flags.runtime
       ? "Whether an event can be triggered from where the player ends up is a separate question (interaction ranges, plugin colliders): prove it with a scripted `interact` step (rmmz playtest --script)."
       : "Based on tileset passability and solid events. Plugins that replace collision (pixel movement, collision maps) are not modelled; add --runtime to ask the running game instead.");
+    if (flags.picture) {
+      const render = await import("./lib/render.mjs");
+      const png = await import("./lib/png.mjs");
+      const pic = render.renderMap(project, mapId, { labels: true });
+      const size = pic.tileSize;
+      r.grid.forEach((row, y) => [...row].forEach((c, x) => {
+        const color = c === "." ? [60, 220, 90, 70] : c === "E" ? [60, 160, 255, 110] : c === "?" ? [255, 200, 40, 120] : [255, 40, 40, 110];
+        pic.image.fill(x * size, y * size, size, size, color);
+      }));
+      png.writePng(flags.picture, pic.image);
+      out(`Picture: ${flags.picture} (green reachable, red not, blue solid event, yellow walkable but cut off)`);
+    }
     process.exitCode = r.unreachable.length || r.invalidStarts.length ? 1 : 0;
     return;
   }
@@ -655,6 +681,21 @@ commands.tileset = async (project, { pos, flags }) => {
     out("Layers: A sheets go on layer 1 (ground) or 2 (ground overlay); B-E tiles go on layers 3-4.");
     return;
   }
+  if (sub === "used") {
+    const id = int(need(pos[1], "tileset id"), "tileset id");
+    const rows = render.usedTiles(project, id);
+    if (flags.out && rows.length) {
+      const top = rows.filter(r => r.id < 1536).slice(0, 96);
+      const r = render.previewTiles(project, id, top.map(u => ({ id: u.id, w: 1, h: 1 })), { scale: 2 });
+      png.writePng(flags.out, r.image);
+    }
+    if (flags.json) return rows;
+    if (!rows.length) out(`No map uses tileset #${id} yet.`);
+    for (const u of rows.slice(0, flags.all ? rows.length : 60)) out(`${String(u.id).padStart(5)}  x${String(u.count).padEnd(5)} layer ${u.layers.join(",")}  ${maps.describeTile(u.id)}  e.g. map ${u.at.mapId} (${u.at.x},${u.at.y})`);
+    if (rows.length > 60 && !flags.all) out(`... ${rows.length - 60} more (--all)`);
+    if (rows.length) out(`${rows.length} distinct tile(s) are used by maps with tileset #${id}: this is the project's own vocabulary; reuse it before reaching for something new. Each id is one cell: a large object shows up as its separate cells, so use \`tileset preview\` with a block size to see it whole.${flags.out ? ` Picture of the most used B-E tiles: ${flags.out}` : " Add --out file.png for a picture."}`);
+    return;
+  }
   if (sub === "icons") {
     const file = need(flags.out, "--out <file.png>");
     const src = project.path("img", "system", "IconSet.png");
@@ -691,6 +732,15 @@ commands.tileset = async (project, { pos, flags }) => {
   if (sub === "preview") {
     const id = int(need(pos[1], "tileset id"), "tileset id");
     const file = need(flags.out, "--out <file.png>");
+    if (flags.floors) {
+      const kinds = String(flags.floors).split(",").map(n => int(n.trim(), "--floors"));
+      if (kinds.some(k => k < 2048)) throw new RmmzError("--floors takes autotile ids (2048 and up), e.g. --floors 2816,2864,2912.");
+      const r = render.previewFloors(project, id, kinds, { scale: flags.scale ? Number(flags.scale) : 2 });
+      png.writePng(file, r.image);
+      if (flags.json) return { file, kinds };
+      out(`${file}: ${kinds.length} ground kind(s) laid side by side with their real borders. Kinds that look alike here will not read as different surfaces on the map.`);
+      return;
+    }
     const specs = pos.slice(2).map(s => {
       const m = /^(\d+)(?::(\d+)x(\d+))?$/.exec(s);
       if (!m) throw new RmmzError(`Cannot read "${s}". Use <tileId> or <tileId>:<width>x<height>, e.g. 56:2x3.`);
@@ -1022,6 +1072,52 @@ commands.fix = async (project, { flags }) => {
   out(done.length ? `${done.length} repair(s)${flags["dry-run"] ? " would be made" : " made"} in ${res.written.join(", ")}. Run \`rmmz validate\` for what is left: everything else needs a decision.` : "Nothing to repair automatically. `rmmz validate` lists findings that need a decision.");
 };
 
+commands["deploy-check"] = async (project, { flags }) => {
+    const { deployCheck } = await import("./lib/analysis.mjs");
+    const refs = collectRefs(project);
+    const index = new AssetIndex(project.root);
+    const seen = new Map();
+    for (const r of refs) if (r.kind === "asset" && !seen.has(`${r.folder}/${r.name}`)) seen.set(`${r.folder}/${r.name}`, { path: `${r.folder}/${r.name}`, status: index.check(r.folder, r.name).status });
+    const findings = deployCheck(project, refs, [...seen.values()]);
+    const problems = findings.filter(f => f.level === "problem").length;
+    process.exitCode = problems ? 1 : 0;
+    if (flags.json) return { ok: problems === 0, findings };
+    for (const f of findings) out(`${f.level === "problem" ? "PROBLEM" : "review "} ${f.what}\n        ${f.detail}`);
+    out(`${problems} problem(s), ${findings.length - problems} thing(s) to review before deploying. Run \`rmmz validate\` and \`rmmz playtest --tour\` as well: this command looks at packaging, not at whether the game works.`);
+};
+
+commands.notes = async (project, { pos, flags }) => {
+    const { noteInventory } = await import("./lib/analysis.mjs");
+    const inv = noteInventory(project);
+    const key = pos[0];
+    if (key) {
+      const hits = [];
+      const re = new RegExp("<" + key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(:[^>]*)?>", "i");
+      const block = new RegExp("<" + key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ">([\\s\\S]*?)</" + key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ">", "i");
+      const scan = (note, site) => { const m = block.exec(note || "") || re.exec(note || ""); if (m) hits.push({ site, tag: m[0] }); };
+      for (const [kind, file] of Object.entries(DB_FILES)) {
+        try {
+          for (const row of project.data(file)) if (row) scan(row.note, `${KIND_LABEL[kind]} #${row.id} "${row.name}"`);
+        } catch { /* skip */ }
+      }
+      for (const id of project.mapIds()) {
+        try {
+          const map = project.map(id);
+          scan(map.note, `Map #${id}`);
+          for (const ev of map.events || []) if (ev) scan(ev.note, `Map #${id} event #${ev.id} "${ev.name}"`);
+        } catch { /* skip */ }
+      }
+      if (flags.json) return hits;
+      for (const h of hits) out(`${h.site}: ${h.tag.replace(/\r?\n/g, " \\n ")}`);
+      out(`${hits.length} use(s) of <${key}>.`);
+      return;
+    }
+    if (flags.json) return inv;
+    for (const t of inv.tags) out(`<${t.key}>  x${t.count}${t.samples.length ? `  e.g. ${t.samples.map(s => JSON.stringify(s)).join(", ")}` : ""}  — ${t.sites.slice(0, 3).join("; ")}`);
+    if (inv.declared.length) out(`Declared by plugins with @noteParam: ${inv.declared.map(d => `${d.key} (${d.plugin})`).join(", ")}`);
+    out(`${inv.tags.length} distinct notetag(s). Notetags are how plugins are configured per entry: before adding an event or item like an existing one, copy its tags. \`rmmz notes <key>\` lists every use of one.`);
+};
+
 commands.find = (project, { pos, flags }) => {
   const needle = need(pos[0], "text to search for");
   let re = null;
@@ -1199,6 +1295,58 @@ commands.plugin = async (project, { pos, flags, standalone }) => {
     return;
   }
   if (standalone) throw new RmmzError("This plugin subcommand needs a project.");
+  if (sub === "helper") {
+    // small optional plugins that ship with this toolkit
+    const dir = new URL("../assets/plugins/", import.meta.url);
+    const available = fs.readdirSync(dir).filter(f => f.endsWith(".js")).map(f => f.slice(0, -3));
+    const name = pos[1];
+    if (!name) {
+      const rows = available.map(n => ({ name: n, installed: fs.existsSync(plugins.pluginFile(project, n)), enabled: project.plugins.some(p => p.name === n && p.status), description: plugins.parseHeader(fs.readFileSync(new URL(n + ".js", dir), "utf8")).meta.plugindesc }));
+      if (flags.json) return rows;
+      for (const r of rows) out(`${r.name}: ${r.description} [${r.enabled ? "installed and ON" : r.installed ? "file present, not enabled" : "not installed"}]`);
+      out("Install one with: rmmz plugin helper <name>. It copies the file into js/plugins and turns it on; this adds code to the game, so ask the user first.");
+      return;
+    }
+    if (!available.includes(name)) throw new RmmzError(`No helper plugin "${name}". Available: ${available.join(", ")}.`);
+    const source = fs.readFileSync(new URL(name + ".js", dir), "utf8");
+    const dest = plugins.pluginFile(project, name);
+    const same = fs.existsSync(dest) && fs.readFileSync(dest, "utf8") === source;
+    if (!flags["dry-run"] && !same) {
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, source, "utf8");
+    }
+    let entry = project.plugins.find(p => p.name === name);
+    if (!entry) {
+      entry = plugins.defaultEntry(name, plugins.parseHeader(source));
+      project.plugins.push(entry);
+      project.markPluginsDirty();
+    } else if (!entry.status) {
+      entry.status = true;
+      project.markPluginsDirty();
+    }
+    const res = commit(project, { ...flags, json: true });
+    if (flags.json) return { name, file: dest, copied: !same, ...res };
+    out(`${name} ${same ? "was already in js/plugins" : flags["dry-run"] ? "would be copied to js/plugins" : "copied to js/plugins"} and is ON (position ${project.plugins.indexOf(entry) + 1}). Remove it with: rmmz plugin remove ${name} (and delete the file).`);
+    return;
+  }
+  if (sub === "check") {
+    const { pluginCheck } = await import("./lib/analysis.mjs");
+    const name = need(pos[1], "plugin name");
+    const header = plugins.readPluginHeader(project, name);
+    const r = await pluginCheck(project, name, header);
+    const bad = !r.loaded || r.unregisteredCommands.length || r.undeclaredParams.length || r.wrongPluginName.length;
+    process.exitCode = bad ? 1 : 0;
+    if (flags.json) return r;
+    out(r.loaded ? `${name}: top-level code ran without throwing (against stand-ins for the engine).` : `${name}: threw while loading${r.error.line ? ` at line ${r.error.line}` : ""}: ${r.error.message}`);
+    if (r.commands.length) out(`  registers: ${r.commands.map(c => c.command).join(", ")}`);
+    for (const c of r.wrongPluginName) out(`  ERROR registers ${c}: the plugin name must be "${name}" (the file name) or events cannot call it.`);
+    for (const c of r.unregisteredCommands) out(`  ERROR @command "${c}" is declared but was not registered when the plugin loaded.`);
+    for (const k of r.undeclaredParams) out(`  ERROR reads parameter "${k}", which the header does not declare (a typo, or a missing @param): it is always undefined.`);
+    if (r.unreadParams.length) out(`  note: declared but not read while loading: ${r.unreadParams.join(", ")} (fine if the plugin reads them later or through a helper library).`);
+    if (r.touched.length) out(`  engine globals touched: ${r.touched.slice(0, 20).join(", ")}${r.touched.length > 20 ? ", ..." : ""}`);
+    out("This only exercises what runs when the file loads. Behaviour needs the real game: rmmz playtest.");
+    return;
+  }
   if (sub === "conflicts") {
     const { pluginConflicts } = await import("./lib/analysis.mjs");
     const r = pluginConflicts(project);
@@ -1401,13 +1549,16 @@ commands.playtest = async (project, { flags }) => {
     screenshot: flags.screenshot, shotsDir: flags.shots, allowSave: !!flags["allow-save"], wholeMap: flags["whole-map"],
   };
   for (const k of Object.keys(opts)) if (opts[k] === undefined) delete opts[k];
-  if (flags.script) {
-    const file = path.resolve(flags.script);
+  if (flags.script || flags.battle) {
+    const file = path.resolve(flags.script || "battle.json");
     let steps;
-    try {
-      steps = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
-    } catch (e) {
-      throw new RmmzError(`Cannot read script ${file}: ${e.message}`);
+    if (flags.battle) steps = [{ battle: int(flags.battle, "--battle"), canEscape: false }];
+    else {
+      try {
+        steps = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+      } catch (e) {
+        throw new RmmzError(`Cannot read script ${file}: ${e.message}`);
+      }
     }
     if (!Array.isArray(steps)) steps = steps.steps;
     if (!Array.isArray(steps)) throw new RmmzError("A playtest script is a JSON array of steps (see references/playtest.md).");
@@ -1455,7 +1606,7 @@ commands.playtest = async (project, { flags }) => {
   if (report.result !== undefined) out(`Result: ${typeof report.result === "string" ? report.result : JSON.stringify(report.result, null, 2)}`);
   if (report.screenshot) out(`Screenshot: ${report.screenshot}`);
   if (report.wholeMap) out(`Whole map: ${report.wholeMap.file} (${report.wholeMap.width}x${report.wholeMap.height}px, stitched from ${report.wholeMap.screens} screen(s), player hidden)`);
-  if (report.savesBlocked) out(`Note: ${report.savesBlocked} write(s) to save storage were blocked (autosave or config). Pass --allow-save to let the game write saves.`);
+  if (report.savesBlocked) out(`Note: ${report.savesBlocked} save/config write(s) went to memory, not to disk. Pass --allow-save to let the game write real save files.`);
   out(report.ok ? "PASS: no errors." : `FAIL: ${report.errors.length} error(s).`);
 };
 
@@ -1578,10 +1729,11 @@ Inspect
   validate [--info] [--no-assets] [--no-plugins] [--only code,...]
   map list | map show <id> [--regions|--mode layer] | map tile <id> <x,y>
   map render <id> --out file.png [--grid --passability --regions --scale 2 --crop x0,y0,x1,y1 --no-events --no-labels]
-  map check <id> [--from x,y] [--runtime]   can every event be reached? --runtime asks the running game (plugin collision)
+  map check <id> [--from x,y] [--runtime] [--picture f.png]   can every event be reached? --runtime asks the running game
   tileset list | tileset sheet <id> --out <dir> [--sheet B,C] [--scale 2] [--split]   labelled catalog pictures
                                          (--split: 2x, each dense sheet cut into four readable quadrants)
   tileset preview <id> <tileId>:<w>x<h> ... --out file.png     draw blocks of tiles large (which tiles form one object?)
+  tileset preview <id> --floors 2816,2864 --out file.png       ground kinds side by side with their real borders
   tileset chars [--grep text] | tileset chars <name> --out file.png
   tileset icons --out file.png [--from n --count n]    the icon sheet with every iconIndex labelled
   db get system [field.path]             read System.json (title, currency unit, terms, type names ...)
@@ -1592,6 +1744,11 @@ Inspect
   switch list [--all|--unused] | variable list [--all|--unused]
   refs <kind> <id> | refs asset <folder/name> | refs plugin <name> [command]
   world                                  map connection graph: unreachable maps, dead ends, one-way and broken links
+  notes [key]                            notetags in use (per-entry plugin configuration), or every use of one
+  deploy-check                           leftovers, debug settings, unlisted maps, missing/unused assets before shipping
+  tileset used <id> [--out f.png]        which tiles the project's maps already use (its own vocabulary)
+  plugin check <name>                    run a plugin's load-time code against stand-ins: load errors, unregistered commands, misspelt parameters
+  plugin helper [name]                   optional small plugins shipped with this toolkit (e.g. RMMZ_EventOffset)
   diff [gitRef] | diff --backup [name] | diff --since <backup>
                                          readable diff of events, database rows and maps (default: against HEAD;
                                          --backup = the last write, --since = everything since that backup; backup names: rmmz restore)
@@ -1610,6 +1767,7 @@ Change (all accept --dry-run; every write is backed up under .rmmz-backups/)
   map new --name N [--width 17 --height 13 --tileset 1 --parent id --fill tileId]
   map resize <id> <w> <h> [--offset dx,dy] | map paint <id> <1-4|shadow|region> <x0,y0> <x1,y1> <tileId>
   map build <blueprint.json> [--render file.png --no-grid --no-labels]    build a map from a text plan (references/map-design.md)
+  map register <id> [--name N --parent id]            add a MapNNN.json that is missing from the map list
   map copy <src> <x0,y0> <x1,y1> <dst> <x,y> [--from project|Map.json] | map shadows <id>
   tileset add --name N --A2 file --A4 file --B file ... [--flags-from id]
   tileset flag <id> pass|block|star|counter|bush|ladder|damage|terrain=N <ids e.g. 34-39,2816>
@@ -1630,7 +1788,8 @@ Test
            [--whole-map file.png]         in-game picture of the entire map (with --map), player hidden
            [--runner auto|nwjs|browser] [--nwjs path] [--browser path] [--headed] [--timeout sec]
            [--allow-save]                 (by default the game cannot write save files during a playtest)
-  playtest --script steps.json           scripted run: transfer, set state, interact with events, choose, walk, expect (references/playtest.md)
+  playtest --script steps.json           scripted run: transfer, set state, interact with events, choose, walk, battle, saveLoad, expect
+  playtest --battle <troopId>            fight a troop on auto-battle and report outcome, turns and party HP
 
 Other
   doc commands                           print the generated event-command reference
@@ -1650,7 +1809,7 @@ async function main() {
     out(HELP);
     return;
   }
-  const alias = { graph: "world", var: "variable", variables: "variable", switches: "switch", plugins: "plugin", maps: "map", events: "event", "common-event": "ce", check: "validate", test: "playtest" };
+  const alias = { deploy: "deploy-check", release: "deploy-check", graph: "world", var: "variable", variables: "variable", switches: "switch", plugins: "plugin", maps: "map", events: "event", "common-event": "ce", check: "validate", test: "playtest" };
   const cmdName = alias[name] || name;
   const fn = commands[cmdName];
   if (!fn) {

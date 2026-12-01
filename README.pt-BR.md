@@ -85,6 +85,9 @@ projetos e conversas em português.
   são gerados.
 - Renderiza qualquer mapa em PNG sem rodar o jogo; o resultado bate com o desenho de
   tiles do motor (as tabelas de autotile são conferidas contra as do próprio motor).
+- Cômodos e portas como primitivas da planta, eventos interativos simples e flags de
+  passabilidade no próprio plano, e um plugin auxiliar opcional de deslocamento em pixels
+  (tralha e figuras sentadas fora da grade).
 - Checagem de alcance a partir das entradas, cópia de trechos entre mapas, definição de
   passabilidade.
 
@@ -95,6 +98,9 @@ projetos e conversas em português.
   contra um commit do git ou um backup.
 - `rmmz plugin conflicts`: métodos do motor que um plugin substitui depois de outro tê-los alterado.
 - `rmmz fix`: corrige os achados que têm uma única resposta certa.
+- `rmmz deploy-check`: sobras, configurações de desenvolvimento, mapas fora da lista e
+  problemas de assets antes de publicar. `rmmz notes`: as notetags em uso.
+  `rmmz map register`: adota um arquivo de mapa que o editor não lista.
 - A gravação é recusada quando o arquivo mudou no disco depois de lido (o editor salvou
   no meio), para nenhum dos lados perder trabalho em silêncio.
 
@@ -103,6 +109,8 @@ projetos e conversas em português.
   parâmetros e registro de comandos.
 - Lint: sintaxe, tipos e defaults das anotações, `@command` contra `registerCommand`,
   nome do plugin diferente do arquivo, `@base`/`@orderAfter` contra a ordem real de carga.
+- `rmmz plugin check`: roda o código de carga do plugin contra substitutos do motor para
+  pegar erro de carga, comando não registrado e nome de parâmetro digitado errado.
 - Gerencia o `js/plugins.js`: adicionar, remover, ligar, reordenar, ler parâmetros
   totalmente decodificados (structs e arrays aninhados) e alterá-los.
 
@@ -113,6 +121,8 @@ projetos e conversas em português.
 - `rmmz playtest --script` roda uma sessão roteirizada no motor real: define estado, fala
   com eventos, responde escolhas, anda e confere switches, variáveis, itens, página
   ativa do evento e o texto exibido. Mostra a transcrição completa.
+- Os roteiros também lutam contra uma tropa em batalha automática e salvam/carregam pelo
+  código do próprio jogo (em memória, sem tocar nos seus saves).
 - `rmmz map check --runtime` pergunta ao jogo rodando quais tiles são passáveis, o que
   cobre plugins de movimento por pixel e mapa de colisão; `rmmz text check` mede cada
   linha de mensagem com a fonte e a janela do próprio jogo.

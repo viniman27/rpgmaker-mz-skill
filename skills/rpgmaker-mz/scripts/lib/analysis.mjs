@@ -423,3 +423,267 @@ export function autoFix(project) {
   }
   return done;
 }
+
+// ---- unregistered maps ---------------------------------------------------------
+
+/** Give a MapNNN.json that the map list does not know about its MapInfos entry. */
+export function registerMap(project, id, { name, parentId = 0 } = {}) {
+  const infos = project.mapInfos();
+  if (infos[id]) throw new RmmzError(`Map #${id} is already in the map list as "${infos[id].name}".`);
+  if (!project.mapIds().includes(id)) throw new RmmzError(`data/${mapFileName(id)}.json does not exist. Create a map with \`rmmz map new\` instead.`);
+  if (parentId && !infos[parentId]) throw new RmmzError(`Parent map #${parentId} does not exist.`);
+  let display = "";
+  try {
+    display = project.map(id).displayName || "";
+  } catch {
+    /* unreadable map: validate reports it */
+  }
+  const order = infos.reduce((m, i) => (i ? Math.max(m, i.order || 0) : m), 0) + 1;
+  while (infos.length <= id) infos.push(null);
+  infos[id] = { id, expanded: false, name: name || display || `MAP${String(id).padStart(3, "0")}`, order, parentId, scrollX: 0, scrollY: 0 };
+  project.markDirty("MapInfos");
+  return infos[id];
+}
+
+// ---- notetags ------------------------------------------------------------------
+
+/**
+ * Inventory of notetags: every <key> / <key:value> in the notes of database rows,
+ * maps and events, with where it is used, plus the tags that enabled plugins
+ * declare with @noteParam.
+ */
+export function noteInventory(project) {
+  const tags = new Map();
+  const add = (note, site) => {
+    if (typeof note !== "string" || !note) return;
+    const re = /<([^<>:\/][^<>:]*)(?::([^>]*))?>/g;
+    let m;
+    while ((m = re.exec(note))) {
+      const key = m[1].trim();
+      if (/^rmmz-/.test(key)) continue; // this toolkit's own bookkeeping
+      if (!tags.has(key)) tags.set(key, { key, count: 0, sites: [], samples: new Set() });
+      const t = tags.get(key);
+      t.count++;
+      if (t.sites.length < 5) t.sites.push(site);
+      if (m[2] !== undefined && t.samples.size < 3) t.samples.add(m[2].trim().slice(0, 40));
+    }
+  };
+  for (const [kind, file] of Object.entries(DB_FILES)) {
+    let table;
+    try {
+      table = project.data(file);
+    } catch {
+      continue;
+    }
+    for (const row of table) if (row) add(row.note, `${KIND_LABEL[kind]} #${row.id}`);
+  }
+  for (const id of project.mapIds()) {
+    let map;
+    try {
+      map = project.map(id);
+    } catch {
+      continue;
+    }
+    add(map.note, `Map #${id}`);
+    for (const ev of map.events || []) if (ev) add(ev.note, `Map #${id} event #${ev.id}`);
+  }
+  const declared = [];
+  let list = [];
+  try {
+    list = project.plugins;
+  } catch {
+    list = [];
+  }
+  for (const entry of list) {
+    if (!entry.status) continue;
+    const file = project.path("js", "plugins", entry.name + ".js");
+    if (!fs.existsSync(file)) continue;
+    const src = fs.readFileSync(file, "utf8");
+    for (const m of src.matchAll(/@noteParam\s+(\S+)/g)) declared.push({ plugin: entry.name, key: m[1] });
+  }
+  return { tags: [...tags.values()].map(t => ({ ...t, samples: [...t.samples] })).sort((a, b) => b.count - a.count), declared };
+}
+
+// ---- deployment check ---------------------------------------------------------
+
+/**
+ * Things that should not ship, or that will break a deployed build. Each finding
+ * is { level: "problem" | "review", what, detail }.
+ */
+export function deployCheck(project, refs, assetStatus) {
+  const out = [];
+  const add = (level, what, detail) => out.push({ level, what, detail });
+  const known = new Set(["System", "MapInfos", ...Object.values(DB_FILES)]);
+  const stray = [];
+  const tests = [];
+  for (const f of fs.readdirSync(project.path("data"))) {
+    const base = f.replace(/\.json$/, "");
+    if (/^Test_/.test(f)) tests.push(f);
+    else if (!/\.json$/.test(f) || /\.(bak|backup|old|orig)|backup|copy/i.test(f)) stray.push(f);
+    else if (!/^Map\d{3}$/.test(base) && !known.has(base) && /^(Map\d|Actors|Classes|Skills|Items|Weapons|Armors|Enemies|Troops|States|Animations|Tilesets|CommonEvents|MapInfos|System)/.test(base)) stray.push(f);
+  }
+  if (stray.length) add("problem", `${stray.length} leftover file(s) in data/ would ship with the game`, stray.slice(0, 12).join(", ") + (stray.length > 12 ? ", ..." : ""));
+  if (tests.length) add("review", "editor test files in data/", tests.join(", ") + " (written by Battle Test / Event Test; harmless but unnecessary)");
+  const jsDir = project.path("js");
+  const jsStray = fs.existsSync(jsDir) ? fs.readdirSync(jsDir).filter(f => /backup|\.bak|\.old|copy/i.test(f)) : [];
+  if (jsStray.length) add("problem", "leftover files in js/", jsStray.join(", "));
+  for (const dir of [".rmmz-backups", "save"]) {
+    if (fs.existsSync(project.path(dir))) add("review", `${dir}/ exists`, dir === "save" ? "Development save files: do not ship them." : "Backups made by rmmz: exclude from the deployment (and from version control).");
+  }
+  const infos = project.mapInfos();
+  const orphans = project.mapIds().filter(id => !infos[id]);
+  if (orphans.length) add("problem", "map files missing from the map list", orphans.map(id => mapFileName(id)).join(", ") + ": the editor does not list them and may overwrite them. Register them with: rmmz map register <id>");
+
+  let list = [];
+  try {
+    list = project.plugins;
+  } catch {
+    list = [];
+  }
+  const debug = [];
+  for (const entry of list) {
+    if (!entry.status) continue;
+    for (const [k, v] of Object.entries(entry.parameters || {})) {
+      if (/debug|show collider|quick ?test|dev(eloper)? ?mode|console|skip title|cheat/i.test(k) && /^(true|on|1|yes)$/i.test(String(v))) debug.push(`${entry.name}: "${k}" = ${v}`);
+    }
+    if (/debug|cheat|devtool/i.test(entry.name)) debug.push(`${entry.name} (the plugin itself looks like a development tool)`);
+  }
+  if (debug.length) add("review", "plugin settings that look like development aids", debug.join("; "));
+  const disabled = list.filter(p => !p.status).map(p => p.name);
+  if (disabled.length) add("review", `${disabled.length} disabled plugin(s) still in the list`, disabled.join(", ") + ". Their files ship too; remove what is not needed.");
+
+  if (assetStatus) {
+    const missing = assetStatus.filter(a => a.status === "missing");
+    const wrongCase = assetStatus.filter(a => a.status === "case");
+    if (missing.length) add("problem", `${missing.length} referenced asset(s) do not exist`, missing.slice(0, 8).map(a => a.path).join(", "));
+    if (wrongCase.length) add("problem", `${wrongCase.length} asset reference(s) differ from the file name by capitalisation`, wrongCase.slice(0, 8).map(a => a.path).join(", ") + ". These fail on web, macOS, Linux and mobile.");
+  }
+  if (refs) {
+    const used = new Set(refs.filter(r => r.kind === "asset").map(r => `${r.folder}/${r.name}`.toLowerCase()));
+    const unused = [];
+    let bytes = 0;
+    for (const top of ["img", "audio"]) {
+      const root = project.path(top);
+      if (!fs.existsSync(root)) continue;
+      for (const sub of fs.readdirSync(root, { withFileTypes: true })) {
+        if (!sub.isDirectory() || sub.name === "system") continue;
+        let n = 0;
+        for (const f of fs.readdirSync(path.join(root, sub.name), { withFileTypes: true })) {
+          if (!f.isFile()) continue;
+          const key = `${top}/${sub.name}/${f.name.replace(/\.[^.]+$/, "")}`.toLowerCase();
+          if (!used.has(key)) {
+            n++;
+            bytes += fs.statSync(path.join(root, sub.name, f.name)).size;
+          }
+        }
+        if (n) unused.push(`${top}/${sub.name}: ${n}`);
+      }
+    }
+    if (unused.length) add("review", `files not referenced by any data file (${(bytes / 1048576).toFixed(1)} MB)`, unused.join(", ") + ". Plugins and scripts may still use them, so check before deleting; the editor's \"exclude unused files\" option makes the same guess.");
+  }
+  try {
+    if (!project.system.gameTitle) add("review", "the game has no title", "System.gameTitle is empty");
+  } catch {
+    /* validate reports it */
+  }
+  return out;
+}
+
+// ---- loading a plugin without the engine --------------------------------------
+
+/**
+ * Run a plugin's top-level code against stand-ins for the engine, to catch what
+ * only shows at load time: an exception while loading, commands that are never
+ * registered, parameters read under a name the header does not declare.
+ * It proves nothing about behaviour at runtime.
+ */
+export async function pluginCheck(project, name, header) {
+  const vm = await import("node:vm");
+  const file = project.path("js", "plugins", name + ".js");
+  if (!fs.existsSync(file)) throw new RmmzError(`js/plugins/${name}.js does not exist.`);
+  const source = fs.readFileSync(file, "utf8");
+  const entry = project.plugins.find(p => p.name === name);
+  const result = { name, loaded: false, error: null, commands: [], paramsRead: [], undeclaredParams: [], unreadParams: [], unregisteredCommands: [], wrongPluginName: [], touched: [] };
+
+  const read = new Set();
+  const stored = entry ? entry.parameters || {} : {};
+  const parameters = new Proxy({}, {
+    get(_, key) {
+      if (typeof key !== "string") return undefined;
+      read.add(key);
+      return stored[key];
+    },
+    has: () => true,
+    ownKeys: () => Object.keys(stored),
+    getOwnPropertyDescriptor: (_, key) => (key in stored ? { enumerable: true, configurable: true, value: stored[key] } : undefined),
+  });
+
+  // A stand-in that tolerates anything: property reads, calls, `new`, arithmetic.
+  const touched = new Set();
+  const makeStub = label => {
+    const props = new Map();
+    const proto = {};
+    return new Proxy(function() {}, {
+      get(_, key) {
+        if (key === "prototype") return proto;
+        if (key === Symbol.toPrimitive) return () => 0;
+        if (typeof key === "symbol") return undefined;
+        if (key === "toString" || key === "valueOf") return () => "";
+        if (!props.has(key)) props.set(key, makeStub(`${label}.${key}`));
+        return props.get(key);
+      },
+      set(_, key, value) {
+        props.set(key, value);
+        return true;
+      },
+      apply: () => makeStub(`${label}()`),
+      construct: () => makeStub(`new ${label}`),
+      has: () => true,
+    });
+  };
+  const globals = new Map();
+  const PluginManager = {
+    parameters: n => (String(n).toLowerCase() === name.toLowerCase() ? parameters : {}),
+    registerCommand: (plugin, command) => result.commands.push({ plugin, command }),
+    callCommand() {},
+  };
+  const hidden = new Set(["process", "require", "module", "global", "fetch"]);
+  const sandbox = new Proxy({}, {
+    has: () => true,
+    get(_, key) {
+      if (typeof key === "symbol") return undefined;
+      if (globals.has(key)) return globals.get(key);
+      if (key === "PluginManager") return PluginManager;
+      if (key === "console") return { log() {}, warn() {}, error() {}, info() {}, debug() {} };
+      if (key === "window" || key === "globalThis" || key === "self") return sandbox;
+      if (key === "require") return () => makeStub("require()");
+      if (key in globalThis && !hidden.has(key)) return globalThis[key];
+      globals.set(key, makeStub(key));
+      if (/^[A-Z$]/.test(key)) touched.add(key);
+      return globals.get(key);
+    },
+    set(_, key, value) {
+      globals.set(key, value);
+      return true;
+    },
+  });
+  try {
+    vm.runInContext(source, vm.createContext(sandbox), { filename: `${name}.js`, timeout: 3000 });
+    result.loaded = true;
+  } catch (e) {
+    const frame = String(e.stack || "").split("\n").find(l => l.includes(`${name}.js:`)) || "";
+    const line = /\.js:(\d+)/.exec(frame);
+    result.error = { message: e.message, line: line ? Number(line[1]) : null };
+  }
+  result.touched = [...touched].sort();
+  result.paramsRead = [...read];
+  if (header && header.found) {
+    const declared = new Set(header.meta.params.map(p => p.name));
+    result.undeclaredParams = result.paramsRead.filter(k => !declared.has(k));
+    result.unreadParams = result.loaded ? [...declared].filter(k => !read.has(k) && !header.meta.params.some(p => p.parent === k)) : [];
+    const registered = new Set(result.commands.map(c => c.command));
+    result.unregisteredCommands = result.loaded ? header.meta.commands.map(c => c.name).filter(c => !registered.has(c)) : [];
+    result.wrongPluginName = result.commands.filter(c => c.plugin !== name).map(c => `${c.plugin}:${c.command}`);
+  }
+  return result;
+}

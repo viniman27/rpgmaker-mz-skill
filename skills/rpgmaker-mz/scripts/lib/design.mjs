@@ -6,10 +6,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { RmmzError, mapFileName } from "./project.mjs";
 import {
-  TILE, isAutotile, autotileKind, makeAutotileId, getTile, setTile, inBounds, reshapeAutotiles, resizeMap, blankMap, createMap,
+  TILE, isAutotile, autotileKind, autotileType, makeAutotileId, getTile, setTile, inBounds, reshapeAutotiles, resizeMap, blankMap, createMap,
   passableMask, checkPassage, addEvent,
 } from "./maps.mjs";
-import { page, route } from "./builder.mjs";
+import { page, route, EventBuilder } from "./builder.mjs";
 import { pngSize } from "./png.mjs";
 import { TilesetArt, characterInfo } from "./render.mjs";
 import { Image } from "./png.mjs";
@@ -17,6 +17,8 @@ import { Image } from "./png.mjs";
 const LAYERS = { ground: 0, overlay: 1, object: 2, upper: 2, top: 3, object2: 3 };
 const BLEND = { normal: 0, add: 1, additive: 1, multiply: 2, screen: 3 };
 const DECOR_TAG = "<rmmz-decor>";
+const EVENT_TAG = "<rmmz-bp>"; // interactive events declared by a blueprint
+export const OFFSET_PLUGIN = "RMMZ_EventOffset";
 
 const isWallTile = id => id >= TILE.A3; // A3 and A4: building walls, wall tops and wall faces
 
@@ -77,8 +79,10 @@ function resolveTile(value, tiles, what) {
  * previous build, which are recreated.
  */
 export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
-  const rows = bp.rows;
-  if (!Array.isArray(rows) || !rows.length) throw new RmmzError("Blueprint needs \"rows\": an array of equal-length strings.");
+  let rows = bp.rows;
+  if ((!Array.isArray(rows) || !rows.length) && Array.isArray(bp.size)) rows = Array.from({ length: bp.size[1] }, () => " ".repeat(bp.size[0]));
+  if (!Array.isArray(rows) || !rows.length) throw new RmmzError("Blueprint needs \"rows\" (an array of equal-length strings), or \"size\": [width, height] together with \"rooms\".");
+  if (Array.isArray(bp.size) && (rows[0].length !== bp.size[0] || rows.length !== bp.size[1])) throw new RmmzError(`"size" is ${bp.size[0]}x${bp.size[1]} but "rows" are ${[...rows[0]].length}x${rows.length}.`);
   const cells = rows.map(r => [...r]);
   const width = cells[0].length;
   const height = cells.length;
@@ -158,6 +162,105 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
   const seenWarn = new Set();
   const explicitShadow = new Set();
   const stamped = new Map(); // "x,y,z" -> symbol that put a multi-tile object there
+  const notesEarly = [];
+  const doorDecor = [];
+  let doorEntry = null;
+
+  // ---- passability declared by the blueprint -----------------------------
+  if (bp.flags && tileset) {
+    for (const [what, list] of Object.entries(bp.flags)) {
+      const ids = new Set();
+      for (const item of [].concat(list)) {
+        if (typeof item === "string" && /^\d+(\s*-\s*\d+)?$/.test(item)) parseTileList(item).forEach(id => ids.add(id));
+        else {
+          const t = resolveTile(item, tiles, `flags.${what}`);
+          if (isAutotile(t.id)) parseTileList(String(t.id)).forEach(id => ids.add(id));
+          else for (let dy = 0; dy < t.h; dy++) for (let dx = 0; dx < t.w; dx++) if (!isBlank(t.id + dx + dy * 8)) ids.add(t.id + dx + dy * 8);
+        }
+      }
+      const changed = setTileFlags(project, tileset.id, [...ids], what);
+      if (changed) {
+        const others = flagImpact(project, tileset.id, [...ids]).filter(m => m.mapId !== mapId && m.tiles.length);
+        notesEarly.push(`flags: ${changed} tile(s) set to "${what}" on tileset #${tileset.id}${others.length ? `; also affects ${others.map(m => `map #${m.mapId}`).join(", ")} (re-check them)` : ""}.`);
+      }
+    }
+  }
+
+  // ---- rooms: ceiling everywhere, then wall face + floor per rectangle -----
+  const putGround = (x, y, value, what, z = 0) => {
+    const t = resolveTile(value, tiles, what);
+    if (t) setTile(map, x, y, z, isAutotile(t.id) ? makeAutotileId(autotileKind(t.id), 0) : t.id);
+  };
+  if (bp.ceiling !== undefined) for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) putGround(x, y, bp.ceiling, "ceiling");
+  (bp.rooms || []).forEach((room, n) => {
+    const label = `rooms[${n}]${room.name ? ` "${room.name}"` : ""}`;
+    for (const k of ["x", "y", "w", "h"]) if (!Number.isInteger(room[k])) throw new RmmzError(`${label}: needs integer x, y, w, h (x,y = top-left of the wall face; h = wall rows + floor rows).`);
+    if (room.floor === undefined) throw new RmmzError(`${label}: needs "floor".`);
+    const wallHeight = room.wall === undefined ? 0 : room.wallHeight ?? 2;
+    if (room.h <= wallHeight) throw new RmmzError(`${label}: h (${room.h}) must be larger than the wall height (${wallHeight}) to leave floor rows.`);
+    if (!inBounds(map, room.x, room.y) || !inBounds(map, room.x + room.w - 1, room.y + room.h - 1)) throw new RmmzError(`${label}: (${room.x},${room.y}) ${room.w}x${room.h} does not fit inside the ${width}x${height} map.`);
+    for (let y = room.y; y < room.y + room.h; y++) {
+      for (let x = room.x; x < room.x + room.w; x++) {
+        const face = y - room.y < wallHeight;
+        putGround(x, y, face ? room.wall : room.floor, `${label}.${face ? "wall" : "floor"}`);
+        setTile(map, x, y, 1, 0);
+        if (!face && room.overlay !== undefined) putGround(x, y, room.overlay, `${label}.overlay`, 1);
+        if (room.region !== undefined) setTile(map, x, y, 5, Number(room.region));
+      }
+    }
+  });
+
+  // ---- doors: carve the opening the way each kind of doorway is built ------
+  const isWallFace = id => isAutotile(id) && autotileKind(id) >= 48 && autotileType(autotileKind(id)) === "wall";
+  (bp.doors || []).forEach((door, n) => {
+    const label = `doors[${n}]${door.name ? ` "${door.name}"` : ""}`;
+    if (!Number.isInteger(door.x) || !Number.isInteger(door.y) || !inBounds(map, door.x, door.y)) throw new RmmzError(`${label}: needs x and y inside the map.`);
+    const type = door.type || "bottom";
+    if (type === "bottom") {
+      // gap in the bottom wall, continued as a corridor to the map edge
+      const w = door.width ?? 1;
+      const floor = door.floor ?? (door.y > 0 ? getTile(map, door.x, door.y - 1, 0) : 0);
+      if (!floor) throw new RmmzError(`${label}: give "floor", or put the door directly below a room's floor.`);
+      for (let y = door.y; y < height; y++) for (let x = door.x; x < door.x + w && x < width; x++) putGround(x, y, floor, `${label}.floor`);
+      if (door.mat !== undefined && door.y > 0) for (let x = door.x; x < door.x + w && x < width; x++) putGround(x, door.y - 1, door.mat, `${label}.mat`, 1);
+      if (!doorEntry && door.y > 0) doorEntry = [door.x, door.y - 1];
+    } else if (type === "side") {
+      // opening in the divider between two rooms; the divider above it becomes a wall stub
+      const h = door.height ?? 1;
+      const floor = door.floor ?? (getTile(map, door.x - 1, door.y, 0) || getTile(map, door.x + 1, door.y, 0));
+      if (!floor) throw new RmmzError(`${label}: give "floor", or put the door between two rooms.`);
+      for (let y = door.y; y < door.y + h && y < height; y++) putGround(x0(door), y, floor, `${label}.floor`);
+      for (let y = door.y - 1; y >= 0; y--) {
+        const left = getTile(map, door.x - 1, y, 0);
+        const right = getTile(map, door.x + 1, y, 0);
+        const face = isWallFace(left) ? left : isWallFace(right) ? right : 0;
+        if (!face) {
+          if ((left && left < TILE.A3) || (right && right < TILE.A3)) continue; // beside floor rows the divider keeps its top
+          break;
+        }
+        setTile(map, door.x, y, 0, makeAutotileId(autotileKind(face), 0));
+      }
+    } else if (type === "back") {
+      // door in a back wall into the room behind: the wall rows and the ceiling row become a dark passage
+      if (door.floor === undefined) throw new RmmzError(`${label}: a back door needs "floor" (a dark walkable ground tile for the passage).`);
+      let carved = 0;
+      for (let y = door.y; y >= 0 && carved < 8; y--) {
+        if (getTile(map, door.x, y, 0) < TILE.A3) break; // reached the floor of the room behind
+        putGround(door.x, y, door.floor, `${label}.floor`);
+        carved++;
+      }
+      if (!carved) throw new RmmzError(`${label}: (${door.x},${door.y}) is not a wall cell. Put a back door on the lower wall-face row of the front room.`);
+    } else throw new RmmzError(`${label}: unknown type "${type}". Use bottom, side or back.`);
+    if (door.sheet) {
+      doorDecor.push({
+        name: door.name || `door_${door.x}_${door.y}`, x: door.x, y: door.y, sheet: door.sheet, index: door.index ?? 0, direction: door.direction ?? 2,
+        pattern: door.pattern ?? 0, priority: door.priority ?? (type === "back" ? "below" : "same"), through: door.through ?? type === "back", block: false,
+      });
+    }
+  });
+  function x0(door) {
+    return door.x;
+  }
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       const sym = cells[y][x];
@@ -304,7 +407,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
   // decoration events
   let removed = 0;
   for (let i = 1; i < map.events.length; i++) {
-    if (map.events[i] && String(map.events[i].note || "").includes(DECOR_TAG)) {
+    if (map.events[i] && (String(map.events[i].note || "").includes(DECOR_TAG) || String(map.events[i].note || "").includes(EVENT_TAG))) {
       map.events[i] = null;
       removed++;
     }
@@ -313,7 +416,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
   const decor = [];
   const sheetInfo = new Map();
   const expanded = [];
-  for (const raw of bp.decor || []) {
+  for (const raw of [...doorDecor, ...(bp.decor || [])]) {
     const d = { ...raw };
     // "center": [x, y] places the event so that the drawn art is centred on that cell
     if (Array.isArray(d.center) && d.sheet) {
@@ -340,18 +443,22 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     if (d.sheet && !fs.existsSync(project.path("img", "characters", d.sheet + ".png"))) warnings.push(`decor "${d.name || d.sheet}": img/characters/${d.sheet}.png does not exist.`);
     const tile = d.tile !== undefined ? resolveTile(d.tile, tiles, "decor.tile") : null;
     const ev = {
-      id: 0, name: d.name || `decor_${d.sheet || d.tile}`, note: DECOR_TAG + (d.note ? " " + d.note : ""), x: d.x, y: d.y,
+      id: 0, name: d.name || `decor_${d.sheet || d.tile}`, x: d.x, y: d.y,
+      note: DECOR_TAG + (Array.isArray(d.offset) ? ` <offset:${Math.round(d.offset[0])},${Math.round(d.offset[1])}>` : "") + (d.note ? " " + d.note : ""),
       pages: [page({
         image: tile ? { tileId: tile.id } : { characterName: d.sheet, characterIndex: d.index ?? 0, direction: d.direction ?? 2, pattern: d.pattern ?? 0 },
         priority: d.priority ?? "same", through: !!d.through, stepAnime: !!d.stepAnime, walkAnime: false,
-        directionFix: d.directionFix ?? true,
+        // "animate": "directions" is for sheets whose animation runs down the four direction
+        // rows instead of across the three patterns: the object keeps turning.
+        directionFix: d.animate === "directions" ? false : d.directionFix ?? true,
         ...(d.moveRoute ? { moveType: "custom", moveRoute: route(d.moveRoute, { repeat: true }) } : {}),
-        // Blend mode and opacity are character state, not page data: set once by a route.
-        ...(!d.moveRoute && (d.blend !== undefined || d.opacity !== undefined)
-          ? { moveType: "custom", moveRoute: route([
+        // Blend mode and opacity are character state, not page data: set by a route.
+        ...(!d.moveRoute && (d.blend !== undefined || d.opacity !== undefined || d.animate === "directions")
+          ? { moveType: "custom", moveFrequency: 5, moveRoute: route([
               ...(d.blend !== undefined ? [{ code: 43, parameters: [BLEND[d.blend] ?? Number(d.blend) ?? 0] }] : []),
               ...(d.opacity !== undefined ? [{ code: 42, parameters: [Number(d.opacity)] }] : []),
-            ], { repeat: false, wait: false }) }
+              ...(d.animate === "directions" ? [16, 17, 18, 19].flatMap(c => [{ code: c, parameters: [] }, { code: 15, parameters: [d.animateWait ?? 8] }]) : []),
+            ], { repeat: d.animate === "directions", wait: false }) }
           : {}),
       })],
     };
@@ -379,6 +486,41 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
       }
     }
   }
+  // ---- simple interactive events declared in the blueprint ---------------
+  for (const [n, e] of (bp.events || []).entries()) {
+    const label = `events[${n}]${e.name ? ` "${e.name}"` : ""}`;
+    if (!e.name) throw new RmmzError(`${label}: needs a "name" (it is how a rebuild finds it, and how a playtest script can refer to it).`);
+    if (!Number.isInteger(e.x) || !Number.isInteger(e.y) || !inBounds(map, e.x, e.y)) throw new RmmzError(`${label}: position (${e.x},${e.y}) is outside the ${width}x${height} map.`);
+    if (e.sheet && !fs.existsSync(project.path("img", "characters", e.sheet + ".png"))) warnings.push(`${label}: img/characters/${e.sheet}.png does not exist.`);
+    const b = new EventBuilder();
+    if (e.se) b.se(e.se);
+    for (const m of [].concat(e.text ?? [])) b.text(String(m), { name: e.speaker || "" });
+    if (Array.isArray(e.transferTo)) {
+      // the map's mood (tint, weather) would follow the player out: undo it on the way
+      if (bp.mood && e.resetMood !== false) {
+        if (bp.mood.tint) b.tint([0, 0, 0, 0], 1, false);
+        if (bp.mood.weather && bp.mood.weather !== "none") b.weather("none", 0, 1);
+      }
+      b.transfer(e.transferTo[0], e.transferTo[1], e.transferTo[2], { direction: e.transferTo[3] ?? "retain" });
+    }
+    if (Array.isArray(e.commands)) b.raw(e.commands);
+    if (!e.text && !e.transferTo && !e.commands) warnings.push(`${label}: has no "text", "transferTo" or "commands"; it does nothing when used.`);
+    const ev = {
+      id: 0, name: e.name, x: e.x, y: e.y,
+      note: EVENT_TAG + (Array.isArray(e.offset) ? ` <offset:${Math.round(e.offset[0])},${Math.round(e.offset[1])}>` : "") + (e.note ? " " + e.note : ""),
+      pages: [page({
+        image: e.sheet ? { characterName: e.sheet, characterIndex: e.index ?? 0, direction: e.direction ?? 2, pattern: e.pattern ?? 1 } : undefined,
+        priority: e.priority ?? (e.sheet ? "same" : "below"), trigger: e.trigger ?? "action", through: !!e.through,
+        directionFix: e.directionFix ?? false, stepAnime: !!e.stepAnime, list: b,
+      })],
+    };
+    decor.push({ id: addEvent(map, ev), name: e.name, x: e.x, y: e.y, interactive: true });
+  }
+  notes.push(...notesEarly);
+  if ([...(bp.decor || []), ...(bp.events || [])].some(d => Array.isArray(d.offset)) && !project.plugins.some(p => p.name === OFFSET_PLUGIN && p.status)) {
+    warnings.push(`"offset" is written to the event notes, but the game only applies it with the helper plugin: rmmz plugin helper ${OFFSET_PLUGIN}. Until then those objects sit on the grid.`);
+  }
+  if (bp.entry === undefined && doorEntry) bp = { ...bp, entry: doorEntry };
   if (bp.mood) {
     const m = bp.mood;
     const list = [];
@@ -387,7 +529,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     list.push({ code: 230, indent: 0, parameters: [120] }, { code: 0, indent: 0, parameters: [] });
     const ev = { id: 0, name: "mood", note: DECOR_TAG, x: 0, y: 0, pages: [page({ trigger: "parallel", priority: "below", through: true, list })] };
     decor.push({ id: addEvent(map, ev), name: "mood", x: 0, y: 0 });
-    notes.push("mood: screen tint and weather persist when the player leaves. Every transfer out of this map should reset them (b.tint([0,0,0,0], 1, false).weather(\"none\", 0, 1)), unless the destination sets its own.");
+    notes.push("mood: screen tint and weather persist when the player leaves. Blueprint events with transferTo reset them automatically (resetMood: false keeps them); every other transfer out of this map should reset them (b.tint([0,0,0,0], 1, false).weather(\"none\", 0, 1)), unless the destination sets its own.");
   }
   // remember where the player arrives, for `rmmz map check`
   map.note = String(map.note || "").replace(/\s*<rmmz-entry:[^>]*>/g, "");
@@ -404,6 +546,25 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
         }
       }
     }
+    // The top-most tile that is not a "star" decides a cell: a walkable item on a table opens the table.
+    const opened = [];
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        let top = 0;
+        for (const z of [3, 2, 1, 0]) {
+          const id = getTile(map, x, y, z);
+          if (!id || isBlank(id) || ((f[id] | 0) & 0x10)) continue;
+          if (!top) {
+            if (((f[id] | 0) & 0x0f) !== 0) break;
+            top = id;
+          } else if (((f[id] | 0) & 0x0f) === 0x0f) {
+            opened.push(`${top} at (${x},${y})`);
+            break;
+          }
+        }
+      }
+    }
+    if (opened.length) warnings.push(`${opened.length} cell(s) are walkable although the furniture or wall under them is blocked, because the item on top is a plain walkable tile and the top tile decides: ${opened.slice(0, 8).join(", ")}${opened.length > 8 ? ", ..." : ""}. Flag those items "star" (drawn above, ignored for collision) or "block".`);
     if (loose.size) notes.push(`${loose.size} object tile(s) on floor cells are fully walkable: ${[...loose].sort((a, b) => a - b).join(",")}. Fine for rugs, decals and small litter; furniture and machines should be blocked: rmmz tileset flag ${tileset.id} block <ids>.`);
     const sys = project.system;
     const size = sys.tileSize || 48;

@@ -1,0 +1,281 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { makeProject, cleanup, rmmz } from "./helpers.mjs";
+import { Project } from "../skills/rpgmaker-mz/scripts/lib/project.mjs";
+import { Image, writePng, pngSize } from "../skills/rpgmaker-mz/scripts/lib/png.mjs";
+import * as design from "../skills/rpgmaker-mz/scripts/lib/design.mjs";
+import * as maps from "../skills/rpgmaker-mz/scripts/lib/maps.mjs";
+import * as analysis from "../skills/rpgmaker-mz/scripts/lib/analysis.mjs";
+import { parseHeader } from "../skills/rpgmaker-mz/scripts/lib/plugins.mjs";
+import { usedTiles, previewFloors } from "../skills/rpgmaker-mz/scripts/lib/render.mjs";
+import { checkList } from "../skills/rpgmaker-mz/scripts/lib/validate.mjs";
+
+function paint(root) {
+  const sheet = (file, cols, rows) => writePng(path.join(root, "img/tilesets", file + ".png"), (() => {
+    const img = new Image(cols * 48, rows * 48);
+    img.fill(0, 0, img.width, img.height, [90, 90, 120, 255]);
+    return img;
+  })());
+  sheet("Tiles_A2", 16, 12);
+  sheet("Tiles_A4", 16, 15);
+  sheet("Tiles_B", 16, 16);
+  writePng(path.join(root, "img/characters/Hero.png"), new Image(576, 384));
+  const p = new Project(root);
+  const t = p.table("tileset")[1];
+  t.tilesetNames = ["", "Tiles_A2", "", "Tiles_A4", "", "Tiles_B", "", "", ""];
+  t.flags = new Array(8192).fill(0x600);
+  t.flags[0] = 0x10;
+  p.markDirty("Tilesets");
+  p.save({ backup: false });
+}
+
+const ROOMS = {
+  new: { name: "Clinic", tileset: 1 },
+  size: [20, 15],
+  ceiling: 5888,
+  tiles: { wall_a: 6272, wall_b: 6320, floor_a: 2816, floor_b: 2864, void: 2912, rug: 2960, table: { id: 40, w: 2, h: 1 }, lamp: 9 },
+  flags: { block: ["ceiling_kind", "wall_a", "wall_b", "table"], star: ["lamp"] },
+  rooms: [
+    { name: "front", x: 1, y: 8, w: 9, h: 6, wall: "wall_a", floor: "floor_a" },
+    { name: "side", x: 11, y: 8, w: 8, h: 6, wall: "wall_b", floor: "floor_b", overlay: "rug", region: 4 },
+    { name: "back", x: 1, y: 1, w: 9, h: 6, wall: "wall_b", floor: "floor_b" },
+  ],
+  doors: [
+    { type: "bottom", x: 4, y: 14, width: 2, mat: "rug" },
+    { type: "side", x: 10, y: 11, height: 2 },
+    { type: "back", x: 6, y: 9, floor: "void", sheet: "Hero", name: "back_door" },
+  ],
+  objects: [{ tile: "table", x: 2, y: 11 }, { tile: "lamp", x: 3, y: 8 }],
+  events: [
+    { name: "greeter", x: 3, y: 12, sheet: "Hero", index: 1, text: ["Welcome.", "The back door is over there."], speaker: "Desk", note: "<npc>", offset: [0, 10] },
+    { name: "exit", x: 4, y: 14, trigger: "playerTouch", transferTo: [1, 2, 2, "down"] },
+  ],
+  decor: [{ name: "smoke", x: 15, y: 11, sheet: "Hero", animate: "directions", priority: "above", through: true, offset: [12, -6] }],
+};
+ROOMS.tiles.ceiling_kind = 5888;
+
+test("blueprint: rooms and the three kinds of doorway", () => {
+  const root = makeProject();
+  try {
+    paint(root);
+    const p = new Project(root);
+    const r = design.buildBlueprint(p, structuredClone(ROOMS));
+    const map = p.map(r.mapId);
+    const kind = (x, y) => maps.autotileKind(maps.getTile(map, x, y, 0));
+    assert.deepEqual([map.width, map.height], [20, 15]);
+    assert.equal(kind(0, 0), 80, "ceiling everywhere else");
+    assert.deepEqual([kind(1, 8), kind(1, 9), kind(1, 10)], [88, 88, 16], "two wall-face rows, then floor");
+    assert.equal(kind(11, 10), 17);
+    assert.equal(maps.autotileKind(maps.getTile(map, 12, 12, 1)), 19, "room overlay on floor cells");
+    assert.equal(maps.getTile(map, 12, 12, 5), 4);
+    assert.equal(maps.getTile(map, 12, 8, 1), 0, "no overlay on the wall face");
+
+    // bottom door: gap and corridor to the edge, mat on the last floor row, entry remembered
+    assert.deepEqual([kind(4, 14), kind(5, 14), kind(6, 14)], [16, 16, 80]);
+    assert.equal(maps.autotileKind(maps.getTile(map, 4, 13, 1)), 19);
+    assert.match(map.note, /<rmmz-entry:4,13>/);
+    // side doorway: floor through the divider, wall stub above it
+    assert.deepEqual([kind(10, 11), kind(10, 12)], [16, 16]);
+    assert.equal(kind(10, 9), 88, "the divider above the opening becomes wall face");
+    assert.equal(kind(10, 13), 80);
+    // back door: the two face rows and the ceiling row become the passage, door event below the player
+    assert.deepEqual([kind(6, 9), kind(6, 8), kind(6, 7), kind(6, 6)], [18, 18, 18, 17]);
+    const door = map.events.find(e => e && e.name === "back_door");
+    assert.deepEqual([door.x, door.y, door.pages[0].priorityType, door.pages[0].through], [6, 9, 0, true]);
+
+    // flags from the blueprint, by tile name
+    const flags = p.table("tileset")[1].flags;
+    assert.equal(flags[5888] & 0x1f, 0x0f);
+    assert.equal(flags[6272 + 5] & 0x1f, 0x0f, "an autotile name flags the whole kind");
+    assert.deepEqual([flags[40] & 0x1f, flags[41] & 0x1f, flags[9] & 0x1f], [0x0f, 0x0f, 0x10]);
+    assert.ok(r.notes.some(n => /flags: \d+ tile\(s\) set to "block"/.test(n)));
+
+    // the plan is walkable end to end
+    p.detectChanges();
+    p.save({ backup: false });
+    const reach = design.reachability(new Project(root), r.mapId);
+    assert.deepEqual(reach.starts.map(s => [s.x, s.y]), [[4, 13]]);
+    assert.equal(reach.grid[5][6], ".", "the back room is reached through the door passage");
+    assert.equal(reach.grid[12][15], ".", "the side room is reached through the doorway");
+    assert.deepEqual(reach.unreachable.map(e => e.name), []);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("blueprint: interactive events, offsets and direction animation", () => {
+  const root = makeProject();
+  try {
+    paint(root);
+    let p = new Project(root);
+    const r = design.buildBlueprint(p, structuredClone(ROOMS));
+    const map = p.map(r.mapId);
+    const greeter = map.events.find(e => e && e.name === "greeter");
+    assert.match(greeter.note, /<rmmz-bp> <offset:0,10> <npc>/);
+    assert.deepEqual(checkList(greeter.pages[0].list), []);
+    assert.deepEqual(greeter.pages[0].list.filter(c => c.code === 401).map(c => c.parameters[0]), ["Welcome.", "The back door is over there."]);
+    assert.equal(greeter.pages[0].list[0].parameters[4], "Desk");
+    const exit = map.events.find(e => e && e.name === "exit");
+    assert.deepEqual([exit.pages[0].trigger, exit.pages[0].priorityType], [1, 0]);
+    assert.deepEqual(exit.pages[0].list[0], { code: 201, indent: 0, parameters: [0, 1, 2, 2, 2, 0] });
+    const smoke = map.events.find(e => e && e.name === "smoke").pages[0];
+    assert.equal(smoke.directionFix, false);
+    assert.equal(smoke.moveRoute.repeat, true);
+    assert.deepEqual(smoke.moveRoute.list.map(c => c.code), [16, 15, 17, 15, 18, 15, 19, 15, 0]);
+    assert.ok(r.warnings.some(w => /rmmz plugin helper RMMZ_EventOffset/.test(w)), "offsets need the helper plugin");
+    p.detectChanges();
+    p.save({ backup: false });
+
+    // a rebuild replaces its own events and leaves a hand-made one alone
+    p = new Project(root);
+    maps.addEvent(p.map(r.mapId), { id: 0, name: "handmade", note: "", x: 8, y: 12, pages: greeter.pages });
+    const again = design.buildBlueprint(p, structuredClone(ROOMS));
+    assert.equal(again.mapId, r.mapId);
+    assert.deepEqual(p.map(r.mapId).events.filter(Boolean).map(e => e.name).sort(), ["back_door", "exit", "greeter", "handmade", "smoke"]);
+    p.detectChanges();
+    p.save({ backup: false });
+
+    // installing the helper silences the warning, and it is a valid plugin
+    let cli = rmmz(root, "plugin", "helper");
+    assert.match(cli.stdout, /RMMZ_EventOffset: .*\[not installed\]/);
+    cli = rmmz(root, "plugin", "helper", "RMMZ_EventOffset");
+    assert.equal(cli.status, 0, cli.stderr);
+    assert.ok(fs.existsSync(path.join(root, "js/plugins/RMMZ_EventOffset.js")));
+    assert.equal(rmmz(root, "plugin", "lint", "RMMZ_EventOffset").status, 0);
+    assert.match(rmmz(root, "plugin", "check", "RMMZ_EventOffset").stdout, /ran without throwing/);
+    const third = design.buildBlueprint(new Project(root), structuredClone(ROOMS));
+    assert.ok(!third.warnings.some(w => /helper/.test(w)));
+
+    assert.throws(() => design.buildBlueprint(new Project(root), { ...structuredClone(ROOMS), rooms: [{ x: 1, y: 1, w: 30, h: 5, floor: "floor_a" }] }), /does not fit/);
+    assert.throws(() => design.buildBlueprint(new Project(root), { ...structuredClone(ROOMS), doors: [{ type: "back", x: 3, y: 12, floor: "void" }] }), /not a wall cell/);
+    assert.throws(() => design.buildBlueprint(new Project(root), { ...structuredClone(ROOMS), doors: [{ type: "spiral", x: 3, y: 12 }] }), /unknown type/);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("plugin check: load errors, unregistered commands and misspelt parameters", async () => {
+  const root = makeProject();
+  try {
+    const p = new Project(root);
+    const run = async (name, src) => {
+      fs.writeFileSync(path.join(root, "js/plugins", name + ".js"), src);
+      return analysis.pluginCheck(p, name, parseHeader(src));
+    };
+    const head = `/*:\n * @target MZ\n * @plugindesc x\n * @param speed\n * @type number\n * @default 4\n * @command open\n * @command close\n */\n`;
+    let r = await run("Good", head + `(() => { const n = "Good"; const p = PluginManager.parameters(n); const s = Number(p["speed"] || 4);
+      PluginManager.registerCommand(n, "open", () => {}); PluginManager.registerCommand(n, "close", () => {});
+      const _a = Scene_Map.prototype.start; Scene_Map.prototype.start = function() { _a.apply(this, arguments); };
+      class W extends Window_Base { initialize(rect) { super.initialize(rect); } } window.W = W; Input.keyMapper[81] = "q"; })();`);
+    assert.equal(r.loaded, true);
+    assert.deepEqual([r.undeclaredParams, r.unreadParams, r.unregisteredCommands, r.wrongPluginName], [[], [], [], []]);
+    assert.ok(r.touched.includes("Scene_Map") && r.touched.includes("Window_Base"));
+
+    r = await run("Typos", head + `(() => { const p = PluginManager.parameters("Typos"); const s = Number(p["sped"]); PluginManager.registerCommand("Typo", "open", () => {}); })();`);
+    assert.deepEqual(r.undeclaredParams, ["sped"]);
+    assert.deepEqual(r.unreadParams, ["speed"]);
+    assert.deepEqual(r.unregisteredCommands, ["close"]);
+    assert.deepEqual(r.wrongPluginName, ["Typo:open"]);
+
+    r = await run("Crash", head + `(() => {\n  const x = null;\n  x.boom();\n})();`);
+    assert.equal(r.loaded, false);
+    assert.match(r.error.message, /null/);
+    assert.equal(r.error.line, 12);
+
+    const cli = rmmz(root, "plugin", "check", "Typos");
+    assert.equal(cli.status, 1);
+    assert.match(cli.stdout, /reads parameter "sped"/);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("register an unlisted map, notetag inventory, deploy check", () => {
+  const root = makeProject(s => {
+    s.maps[7] = structuredClone(s.maps[2]);
+    s.maps[7].displayName = "Cellar";
+    s.maps[1].events[1].note = "<collider: box, 60, 48> <glow>";
+    s.maps[1].events[2].note = "<glow>";
+    s.data.Items[1].note = "<price:300>";
+    s.plugins[0].parameters["Debug Mode"] = "true";
+  });
+  try {
+    fs.writeFileSync(path.join(root, "data/Map001.json.bak"), "{}");
+    fs.writeFileSync(path.join(root, "data/Items.backup_2026.json"), "[]");
+    fs.writeFileSync(path.join(root, "js/plugins.backup_1.js"), "");
+    fs.mkdirSync(path.join(root, "save"));
+    fs.writeFileSync(path.join(root, "img/faces/Unused.png"), "x");
+
+    const inv = analysis.noteInventory(new Project(root));
+    assert.deepEqual(inv.tags.map(t => `${t.key}:${t.count}`).sort(), ["collider:1", "glow:2", "price:1"]);
+    assert.equal(inv.tags[0].key, "glow", "most used first");
+    assert.match(rmmz(root, "notes", "glow").stdout, /2 use\(s\) of <glow>/);
+
+    let cli = rmmz(root, "deploy-check");
+    assert.equal(cli.status, 1);
+    assert.match(cli.stdout, /2 leftover file\(s\) in data\//);
+    assert.match(cli.stdout, /leftover files in js\//);
+    assert.match(cli.stdout, /map files missing from the map list[\s\S]*Map007/);
+    assert.match(cli.stdout, /TestPlugin: "Debug Mode" = true/);
+    assert.match(cli.stdout, /save\/ exists/);
+    assert.match(cli.stdout, /img\/faces: 1/);
+
+    cli = rmmz(root, "map", "register", "7", "--parent", "1");
+    assert.equal(cli.status, 0, cli.stderr);
+    const info = new Project(root).mapInfos()[7];
+    assert.deepEqual([info.id, info.name, info.parentId, info.order], [7, "Cellar", 1, 3]);
+    assert.doesNotMatch(rmmz(root, "validate").stdout, /map-orphan/);
+    assert.notEqual(rmmz(root, "map", "register", "7").status, 0);
+    assert.notEqual(rmmz(root, "map", "register", "9").status, 0);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("tiles already used by the project, and floors side by side", () => {
+  const root = makeProject();
+  try {
+    paint(root);
+    const p = new Project(root);
+    maps.setTile(p.map(1), 2, 2, 2, 34);
+    maps.setTile(p.map(2), 1, 1, 2, 34);
+    maps.setTile(p.map(2), 1, 2, 3, 35);
+    const used = usedTiles(p, 1);
+    assert.equal(used[0].id, 2816, "autotiles are counted per kind");
+    assert.equal(used[0].count, 8 * 6 + 4 * 5);
+    const t34 = used.find(u => u.id === 34);
+    assert.deepEqual([t34.count, t34.layers, t34.maps], [2, [3], [1, 2]]);
+    const floors = previewFloors(p, 1, [2816, 2864, 2912]);
+    assert.deepEqual([floors.image.width, floors.image.height], [9 * 48 * 2, 4 * 48 * 2]);
+    const out = path.join(root, "floors.png");
+    assert.equal(rmmz(root, "tileset", "preview", "1", "--floors", "2816,2864", "--out", out).status, 0);
+    assert.deepEqual(pngSize(out), { width: 6 * 96, height: 4 * 96 });
+    assert.notEqual(rmmz(root, "tileset", "preview", "1", "--floors", "34", "--out", out).status, 0);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("blueprint: transfers undo the mood, and a walkable item on blocked furniture is reported", () => {
+  const root = makeProject();
+  try {
+    paint(root);
+    const p = new Project(root);
+    const bp = structuredClone(ROOMS);
+    bp.mood = { tint: [-68, -68, 0, 68], weather: "rain", power: 3 };
+    bp.objects.push({ tile: 12, x: 2, y: 11, layer: "top" });
+    const r = design.buildBlueprint(p, bp);
+    const exit = p.map(r.mapId).events.find(e => e && e.name === "exit");
+    assert.deepEqual(exit.pages[0].list.map(c => c.code), [223, 236, 201, 0]);
+    assert.deepEqual(exit.pages[0].list[0].parameters[0], [0, 0, 0, 0]);
+    assert.ok(r.warnings.some(w => /walkable although the furniture or wall under them is blocked.*12 at \(2,11\)/.test(w)), r.warnings.join("\n"));
+    const keep = structuredClone(bp);
+    keep.events[1].resetMood = false;
+    const again = design.buildBlueprint(p, keep);
+    assert.deepEqual(p.map(again.mapId).events.find(e => e && e.name === "exit").pages[0].list.map(c => c.code), [201, 0]);
+  } finally {
+    cleanup(root);
+  }
+});

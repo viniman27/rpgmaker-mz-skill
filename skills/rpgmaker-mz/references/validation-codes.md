@@ -12,7 +12,11 @@ A site such as `Map003 event #6 "Console" page 3 @6` means command index 6 of th
 right answer: `db-id-mismatch`, `db-index0` when the null was simply dropped,
 `list-terminator`, `system-index0`. It never guesses at references, coordinates or
 logic. Related whole-project views: `rmmz world` (unreachable maps, dead ends, one-way
-and broken transfers) and `rmmz plugin conflicts`.
+and broken transfers), `rmmz plugin conflicts`, `rmmz notes` (which notetags are in use
+and where: per-entry plugin configuration that this validator cannot interpret), and
+`rmmz deploy-check` (leftover and backup files that would ship, development settings left
+on, unlisted maps, missing and unreferenced assets). `rmmz map register <id>` fixes
+`map-orphan` and `map-unregistered` by adding the missing map-list entry.
 
 When the user asked for something else, report pre-existing findings rather than
 silently fixing them: some are deliberate, and fixing story logic you do not understand

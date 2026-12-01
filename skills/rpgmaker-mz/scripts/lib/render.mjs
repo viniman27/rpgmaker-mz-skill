@@ -267,6 +267,74 @@ export function catalogSheets(project, tilesetId) {
 }
 
 /**
+ * Ground kinds laid next to each other, with their real borders: what two floors
+ * look like where they meet. kinds: autotile ids (any shape).
+ */
+export function previewFloors(project, tilesetId, kinds, { scale = 2 } = {}) {
+  const tileset = project.table("tileset")[tilesetId];
+  if (!tileset) throw new RmmzError(`Tileset #${tilesetId} does not exist.`);
+  const art = new TilesetArt(project, tileset);
+  const size = art.size;
+  const w = kinds.length * 3;
+  const h = 4;
+  const cell = (x, y) => (y === 0 ? -1 : kinds[Math.floor(x / 3)]);
+  const img = new Image(w * size, h * size);
+  img.fill(0, 0, img.width, img.height, BG);
+  for (let y = 1; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const id = cell(x, y);
+      const kind = autotileKind(id);
+      const same = (dx, dy) => {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || nx >= w || ny >= h) return true; // the picture's edge continues the ground
+        if (ny < 1) return false;
+        return autotileKind(cell(nx, ny)) === kind;
+      };
+      const n = { l: !same(-1, 0), t: !same(0, -1), r: !same(1, 0), b: !same(0, 1) };
+      n.tl = !n.l && !n.t && !same(-1, -1);
+      n.tr = !n.r && !n.t && !same(1, -1);
+      n.br = !n.r && !n.b && !same(1, 1);
+      n.bl = !n.l && !n.b && !same(-1, 1);
+      const type = autotileType(kind);
+      const shape = type === "floor" ? floorShape(n) : type === "wall" ? wallShape(n) : waterfallShape(n);
+      art.draw(img, makeAutotileId(kind, shape), x * size, y * size);
+    }
+  }
+  const out = img.scaled(scale);
+  kinds.forEach((id, i) => out.text(String(makeAutotileId(autotileKind(id), 0)), i * 3 * size * scale + 4, 4, [255, 255, 160, 255], 2));
+  return { image: out, missing: art.missing };
+}
+
+/** Which tile ids the maps that use a tileset actually contain, most used first. */
+export function usedTiles(project, tilesetId) {
+  const use = new Map();
+  for (const mapId of project.mapIds()) {
+    let map;
+    try {
+      map = project.map(mapId);
+    } catch {
+      continue;
+    }
+    if (map.tilesetId !== tilesetId) continue;
+    const n = map.width * map.height;
+    for (let z = 0; z < 4; z++) {
+      for (let i = 0; i < n; i++) {
+        let id = map.data[z * n + i];
+        if (!id) continue;
+        if (id >= TILE.A1) id = makeAutotileId(autotileKind(id), 0);
+        if (!use.has(id)) use.set(id, { id, count: 0, layers: new Set(), maps: new Set(), at: null });
+        const u = use.get(id);
+        u.count++;
+        u.layers.add(z + 1);
+        u.maps.add(mapId);
+        if (!u.at) u.at = { mapId, x: i % map.width, y: Math.floor(i / map.width) };
+      }
+    }
+  }
+  return [...use.values()].map(u => ({ ...u, layers: [...u.layers], maps: [...u.maps] })).sort((a, b) => b.count - a.count);
+}
+
+/**
  * "Palette test": draw blocks of consecutive sheet tiles at 2x so it is obvious
  * which tiles form one object. specs: [{ id, w, h }].
  */
@@ -510,7 +578,9 @@ export function renderMap(project, mapId, opts = {}) {
           const sx = (bx + (g.pattern ?? 1)) * geo.frameW;
           const sy = (by + (g.direction - 2) / 2) * geo.frameH;
           const shift = geo.object ? 0 : 6;
-          img.blit(sheet, sx, sy, geo.frameW, geo.frameH, cx + Math.floor((size - geo.frameW) / 2), cy + size - geo.frameH - shift);
+          // <offset:dx,dy> in the note is what the optional event-offset helper plugin applies in game
+          const off = /<offset:\s*(-?\d+)\s*,\s*(-?\d+)\s*>/i.exec(ev.note || "");
+          img.blit(sheet, sx, sy, geo.frameW, geo.frameH, cx + Math.floor((size - geo.frameW) / 2) + (off ? Number(off[1]) : 0), cy + size - geo.frameH - shift + (off ? Number(off[2]) : 0));
           drawn = true;
         }
       }

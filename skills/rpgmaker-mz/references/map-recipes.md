@@ -7,6 +7,7 @@ your tile notes call them.
 
 ## Contents
 
+- [Rooms and doors in the blueprint](#rooms-and-doors-in-the-blueprint)
 - [Several rooms on one map](#several-rooms-on-one-map)
 - [Doors and doorways](#doors-and-doorways)
 - [Furniture against walls](#furniture-against-walls)
@@ -15,6 +16,78 @@ your tile notes call them.
 - [Solid objects and collision](#solid-objects-and-collision)
 - [Clutter that looks placed by a person](#clutter-that-looks-placed-by-a-person)
 - [People as decoration](#people-as-decoration)
+- [Off the grid: the offset helper](#off-the-grid-the-offset-helper)
+- [A street, worked through](#a-street-worked-through)
+
+## Rooms and doors in the blueprint
+
+Walls, floors and openings do not have to be drawn cell by cell. Describe the building
+and let the build lay the ceiling, the wall faces, the floors and the three kinds of
+doorway; keep `rows`/`legend` for irregular details and `objects` for furniture.
+
+```json
+{
+  "new": { "name": "Clinic", "tileset": 10 },
+  "size": [22, 15],
+  "ceiling": "ceiling",
+  "flags": { "block": ["ceiling", "wall_brick", "wall_tile", "gurney"], "star": ["wall_lamp"] },
+  "rooms": [
+    { "name": "waiting",   "x": 1,  "y": 8, "w": 9,  "h": 6, "wall": "wall_brick", "floor": "floor_worn" },
+    { "name": "operating", "x": 11, "y": 8, "w": 10, "h": 6, "wall": "wall_tile",  "floor": "floor_white" },
+    { "name": "office",    "x": 11, "y": 1, "w": 10, "h": 5, "wall": "wall_dark",  "floor": "floor_dark", "overlay": "rug_red" }
+  ],
+  "doors": [
+    { "type": "bottom", "x": 4,  "y": 14, "width": 2, "mat": "doormat" },
+    { "type": "side",   "x": 10, "y": 11, "height": 2 },
+    { "type": "back",   "x": 15, "y": 9,  "floor": "void_floor", "sheet": "!Door_Staff", "name": "staff_door" }
+  ],
+  "events": [
+    { "name": "receptionist", "x": 3, "y": 11, "sheet": "People2", "index": 4,
+      "speaker": "Reception", "text": ["Take a number.", "The doctor is busy."] }
+  ]
+}
+```
+
+- **`rooms`**: `x`,`y` is the top-left cell of the wall face, `w` the interior width, `h`
+  the wall rows plus the floor rows. `wallHeight` defaults to 2 (use 3 for bunks or tall
+  shelving built into the wall, 0 with no `wall` for an open area). Optional `overlay`
+  (a rug or second ground kind over the whole floor) and `region`. Everything outside the
+  rooms is `ceiling`. Leave at least one ceiling column or row between rooms.
+- **`doors`**:
+  - `bottom`: `x`,`y` on the bottom wall row; opens `width` cells and continues the floor
+    down to the map edge as a corridor. `mat` puts an overlay on the room's last floor row.
+    The arrival tile is remembered as the map's entry.
+  - `side`: `x` is the divider column, `y` the first floor row of the opening, `height`
+    how many rows. Above the opening, where the divider has floor or wall face beside it,
+    it becomes wall face (a lintel) up to the ceiling row.
+  - `back`: `x`,`y` on the *lower wall-face row* of the front room. The wall rows and the
+    ceiling row behind them become a passage paved with `floor` (use a dark walkable
+    ground kind). With `sheet`, a door event is placed there, drawn below the player and
+    passable; give it `"through": false, "priority": "same"` for a door that blocks.
+- **`flags`**: passability by tile name, applied before the build: `block`, `star`,
+  `pass`, `counter`, `bush`, `ladder`, `damage`. A multi-tile name flags all its cells, an
+  autotile name the whole kind. This replaces separate `rmmz tileset flag` calls; it
+  still changes the tileset for every map that uses it, and the build says which.
+- **`events`**: simple interactive events that belong to the plan: `text` (one string
+  per message) with `speaker`, and/or `transferTo: [mapId, x, y, direction]`, `se`,
+  `trigger`, `priority`, `note` (put the project's collider or other notetags here),
+  `offset`. They are recreated on every build, found by `name`, and a playtest script
+  can use the name: `{ "interact": "receptionist" }`. Anything with branches, switches or
+  several pages is an ordinary event made with `rmmz run`, which rebuilds leave alone.
+- A transfer made with `transferTo` resets the map's `mood` (tint, weather) first, so it
+  does not follow the player out; `"resetMood": false` keeps it.
+- Events that the player must be able to use across a counter, or that the project's
+  movement plugin needs a collider for, need the same notetags the project's existing
+  events have: `rmmz notes` lists them, `rmmz notes <key>` shows each use with its
+  content. Copy one from a comparable event into `note`.
+- `rooms` and `rows`/`legend` combine: rooms are laid first, then the rows, where a space
+  keeps what the rooms put there and any other character overrides it. Use that for an
+  alcove, a patch of different floor or a pillar inside a room.
+- A small item placed on `top` over blocked furniture must itself be flagged `star` (or
+  `block`): the top tile that is not a star decides the cell, so a plain walkable item
+  makes the table under it walkable. The build warns when this happens.
+- `--dry-run` prints the plan as built, as an ASCII grid with a coordinate ruler, before
+  anything is written. Check the door positions there.
 
 ## Several rooms on one map
 
@@ -147,6 +220,11 @@ Checklist before calling an exterior done: does the skyline vary? are facades st
 does every building say what it is? does the ground change with a reason? is the road
 broken up? does every bright spot have a visible light source?
 
+- Sheets whose animation runs down the four direction rows instead of across the three
+  patterns (smoke, flames, flags; the artist's notes or the contact sheet show it) play
+  with `"animate": "directions"` on the decoration; `"animateWait"` sets the frames per
+  step (default 8).
+
 ## Light, night and weather
 
 Without a lighting plugin the engine lights everything evenly. Three tools fake mood:
@@ -216,6 +294,104 @@ static render, which shows neither tint nor blending.
 - After the last build: `rmmz map check <id> --runtime` (it remembers the blueprint's
   `entry`) and compare with the static grid printed by the build.
 
+## Off the grid: the offset helper
+
+Tiles and events are locked to the grid, one thing per cell centre, and that regularity
+is the main reason a generated room looks generated. The toolkit ships a small optional
+plugin, `RMMZ_EventOffset`, that draws an event shifted by a few pixels when its note
+has `<offset:dx,dy>`. Only the picture moves; collision and triggers stay on the tile.
+
+```
+rmmz plugin helper                       what is available and whether it is installed
+rmmz plugin helper RMMZ_EventOffset      copy it into js/plugins and turn it on
+```
+
+Installing it adds code to the user's game, so ask first (once per project). Then, in
+a blueprint, any `decor` or `events` entry takes `"offset": [dx, dy]`:
+
+```json
+{ "name": "bottle", "x": 6, "y": 9, "sheet": "!Litter", "index": 2, "priority": "below", "through": true, "offset": [14, -9] },
+{ "name": "drinker", "x": 7, "y": 9, "sheet": "People3", "index": 1, "direction": 4, "offset": [0, 10] }
+```
+
+- Small clutter: offsets between -18 and 18 pixels in both axes, different for each
+  piece, so nothing sits dead centre. Let pieces overlap each other and the furniture.
+- "Seated" figures: a character on a chair tile stands on it; 8 to 12 pixels down makes
+  the body sit into the seat.
+- Wall items: a few pixels up or sideways breaks a row of evenly spaced posters.
+- Glows and lights: fine alignment over their source.
+
+Without the plugin the offsets are written but ignored in game (the build warns). The
+static render applies them either way.
+
+## A street, worked through
+
+A back street, 26x16, read top to bottom: roofs, facades, pavement, road, the near side.
+
+```json
+{
+  "new": { "name": "Back street", "tileset": 11 },
+  "entry": [3, 8],
+  "tiles": {
+    "roof_dark": 5888, "roof_flat": 5984,
+    "wall_brick": 4352, "wall_metal": 4400, "wall_concrete": 4448,
+    "pavement": 2816, "pavement_old": 2864, "curb": 2912, "asphalt": 2960, "alley_dirt": 3008,
+    "shopfront": { "id": 1544, "w": 3, "h": 2 }, "window": 40, "sign_bar": { "id": 50, "w": 2, "h": 1 },
+    "bin": 120, "crates": { "id": 122, "w": 2, "h": 2 }
+  },
+  "flags": { "block": ["roof_dark", "roof_flat", "wall_brick", "wall_metal", "wall_concrete", "shopfront", "bin", "crates"], "star": ["sign_bar", "window"] },
+  "legend": {
+    "R": { "ground": "roof_dark" }, "r": { "ground": "roof_flat" },
+    "B": { "ground": "wall_brick" }, "M": { "ground": "wall_metal" }, "C": { "ground": "wall_concrete" },
+    "a": { "ground": "alley_dirt" },
+    "p": { "ground": "pavement" }, "o": { "ground": "pavement_old" }, "c": { "ground": "curb" }, "=": { "ground": "asphalt" }
+  },
+  "rows": [
+    "RRRRRRRRaarrrrrrrrRRRRRRRR",
+    "RRRRRRRRaarrrrrrrrRRRRRRRR",
+    "RRRRRRRRaarrrrrrrrRRRRRRRR",
+    "BBBBBBBBaarrrrrrrrRRRRRRRR",
+    "BBBBBBBBaaMMMMMMMMCCCCCCCC",
+    "BBBBBBBBaaMMMMMMMMCCCCCCCC",
+    "ppppppppaaMMMMMMMMCCCCCCCC",
+    "ppppppppaaooooooooCCCCCCCC",
+    "ppppppppaaoooooooopppppppp",
+    "cccccccccccccccccccccccccc",
+    "==========================",
+    "==========================",
+    "==========================",
+    "==========================",
+    "cccccccccccccccccccccccccc",
+    "RRRRRRRpppppppppppprrrrrrr"
+  ],
+  "objects": [
+    { "tile": "shopfront", "x": 12, "y": 5, "layer": "overlay" },
+    { "tile": "window", "x": 2, "y": 4 }, { "tile": "window", "x": 5, "y": 4 },
+    { "tile": "sign_bar", "x": 3, "y": 3 },
+    { "tile": "bin", "x": 8, "y": 4 }, { "tile": "crates", "x": 8, "y": 1 }
+  ],
+  "events": [
+    { "name": "bar_door", "x": 3, "y": 5, "sheet": "!Doors", "index": 0, "transferTo": [24, 8, 12, "up"] }
+  ],
+  "decor": [
+    { "name": "car", "x": 15, "y": 11, "sheet": "$Car", "direction": 4, "footprint": [3, 2] },
+    { "name": "streetlight", "x": 6, "y": 14, "sheet": "!$Streetlight", "priority": "above", "through": true },
+    { "name": "light_pool", "center": [6, 12], "sheet": "!$Glow", "blend": "add", "strength": 2, "priority": "above", "through": true },
+    { "name": "steam", "x": 20, "y": 12, "sheet": "!Smoke", "animate": "directions", "priority": "above", "through": true }
+  ],
+  "mood": { "tint": [-68, -68, 0, 68], "weather": "rain", "power": 3 }
+}
+```
+
+What the plan does on purpose: three buildings with different wall kinds, heights and
+depths (the middle one is lower, the right one stands two rows forward); a dirt alley
+between two of them that runs to the top of the map; a different pavement in front of
+each property; a curb between pavement and road; the facade piece from the A5 sheet as an
+`overlay` on the wall; the door on the bottom wall row with the player arriving on the
+pavement in front; a parked car with a ground footprint; one light with its pool; night
+and rain. What it still needs after the first render is everything that makes it a
+place: signs, bins, stains, people, something happening in the alley.
+
 ## Clutter that looks placed by a person
 
 Mess has causes. Decide who made it and why, then cluster it there: food rubbish around
@@ -224,7 +400,8 @@ sit, dirt at the door. Leave the walking line and one open area clean; uniform s
 across every free tile reads as noise.
 
 Tiles are locked to the grid, one small object per cell centre, which is the main thing
-that makes generated rooms look generated. Work against it:
+that makes generated rooms look generated. Work against it (and see the offset helper
+above, which removes the limit for anything placed as an event):
 
 - Overlap layers: a small item on `top` over a rug, on a table, or on the edge cell of a
   multi-tile object.

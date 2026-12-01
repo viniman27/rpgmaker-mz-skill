@@ -395,9 +395,20 @@ export class Session {
   async blockSaves() {
     await this.eval(`(() => {
       if (!window.StorageManager || window.__rmmzSaveGuard) return;
-      window.__rmmzSaveGuard = { blocked: 0 };
-      StorageManager.saveObject = function() { window.__rmmzSaveGuard.blocked++; return Promise.resolve(); };
-      StorageManager.remove = function() { window.__rmmzSaveGuard.blocked++; };
+      // Saves go to memory instead of disk: the game's own save and load code runs
+      // (serialisation included), the developer's save files are never touched.
+      const guard = window.__rmmzSaveGuard = { blocked: 0, mem: {} };
+      const realLoad = StorageManager.loadObject.bind(StorageManager);
+      const realExists = StorageManager.exists.bind(StorageManager);
+      StorageManager.saveObject = function(saveName, object) {
+        guard.blocked++;
+        return this.objectToJson(object).then(json => { guard.mem[saveName] = json; });
+      };
+      StorageManager.loadObject = function(saveName) {
+        return saveName in guard.mem ? this.jsonToObject(guard.mem[saveName]) : realLoad(saveName);
+      };
+      StorageManager.exists = function(saveName) { return saveName in guard.mem || realExists(saveName); };
+      StorageManager.remove = function(saveName) { guard.blocked++; delete guard.mem[saveName]; };
     })()`, { awaitPromise: false }).catch(() => {});
   }
 

@@ -325,7 +325,7 @@ export async function runScript(session, steps, { baseDir = "." } = {}) {
   let spoken = ""; // everything shown since the last expect on text
   for (let n = 0; n < steps.length; n++) {
     const step = steps[n];
-    const kind = Object.keys(step).find(k => !["note", "choices", "inputs"].includes(k));
+    const kind = Object.keys(step).find(k => !["note", "choices", "inputs", "canEscape", "maxTurns", "timeout"].includes(k) && !(k === "expect" && "battle" in step));
     if (!kind) throw new RmmzError(`Step ${n + 1} has no action: ${JSON.stringify(step)}`);
     const entry = { step: n + 1, kind, ...(step.note ? { note: step.note } : {}) };
     session.context = `step ${n + 1} (${kind})`;
@@ -380,11 +380,19 @@ export async function runScript(session, steps, { baseDir = "." } = {}) {
       } else if (kind === "walk") {
         const [x, y] = step.walk;
         await session.eval(NAV, { awaitPromise: false });
+        const mapBefore = await session.eval("$gameMap.mapId()", { awaitPromise: false });
         const route = JSON.parse(await session.eval(`JSON.stringify(__rmmzNav.pathTo([[${Number(x)}, ${Number(y)}]]))`, { awaitPromise: false }));
         if (!route) throw new RmmzError(`There is no walkable route from the player's position to (${x},${y}).`);
         entry.result = await session.eval(`__rmmzNav.follow(${JSON.stringify(route.dirs)}, ${route.step})`);
         entry.position = await session.eval("[$gamePlayer.x, $gamePlayer.y]", { awaitPromise: false });
         if (entry.result === "blocked" || entry.result === "timeout") throw new RmmzError(`Could not walk to (${x},${y}): ${entry.result} at (${entry.position.join(",")}).`);
+        // "arrived" has to mean the tile that was asked for, not the end of the key presses
+        const at = JSON.parse(await session.eval("JSON.stringify(__rmmzNav.tileOf(__rmmzNav.here()))", { awaitPromise: false }).catch(() => JSON.stringify(entry.position.map(Math.round))));
+        const mapNow = await session.eval("$gameMap.mapId()", { awaitPromise: false });
+        if (entry.result === "arrived" && mapNow === mapBefore && (at[0] !== Number(x) || at[1] !== Number(y))) {
+          throw new RmmzError(`Walked the route to (${x},${y}) but the player stopped at (${at.join(",")}): something on the way pushed or held them (an event, a collider, a touch trigger).`);
+        }
+        if (mapNow !== mapBefore) entry.result = `left the map on the way: now on map ${mapNow} at (${at.join(",")})`;
         if (entry.result === "interrupted") {
           entry.transcript = await playOut(session, { choices: [...(step.choices || [])], inputs: [...(step.inputs || [])] });
           spoken += " " + entry.transcript.map(t => t.text || t.label || "").join(" ");
@@ -443,6 +451,59 @@ export async function runScript(session, steps, { baseDir = "." } = {}) {
         }
         entry.transcript = await playOut(session, { choices: [...(step.choices || [])], inputs: [...(step.inputs || [])] });
         spoken += " " + entry.transcript.map(t => t.text || t.label || "").join(" ");
+      } else if (kind === "saveLoad") {
+        // Save and load through the game's own code (to memory, see playtest.mjs): the
+        // real test of whether plugin data survives serialisation.
+        const slot = Number.isInteger(step.saveLoad) ? step.saveLoad : 1;
+        const r = await session.eval(`(async () => {
+          try {
+            $gameSystem.setSavefileId(${slot});
+            $gameSystem.onBeforeSave();
+            await DataManager.saveGame(${slot});
+            await DataManager.loadGame(${slot});
+            $gameSystem.onAfterLoad();
+            SceneManager.goto(Scene_Map);
+            return "ok";
+          } catch (e) { return "failed: " + (e && e.message ? e.message : e); }
+        })()`);
+        if (r !== "ok") throw new RmmzError(`Save/load ${r}`);
+        await session.waitFor(st => st.scene === "Scene_Map" && st.active && !st.transferring, "the map after loading", 20000);
+        await session.waitFrames(20);
+        entry.result = "saved and loaded (in memory)";
+      } else if (kind === "battle") {
+        // Fight a troop with every actor on auto-battle and report how it went.
+        const troopId = Number(step.battle);
+        const ok = await session.eval(`(() => {
+          if (!$dataTroops[${troopId}]) return "missing";
+          if (!window.__rmmzAuto) { window.__rmmzAuto = Game_Actor.prototype.isAutoBattle; }
+          Game_Actor.prototype.isAutoBattle = function() { return true; };
+          window.__rmmzBattle = { result: null, turns: 0 };
+          BattleManager.setup(${troopId}, ${step.canEscape ? "true" : "false"}, true);
+          BattleManager.setEventCallback(n => { window.__rmmzBattle.result = n; });
+          $gamePlayer.makeEncounterCount();
+          SceneManager.push(Scene_Battle);
+          return "ok";
+        })()`, { awaitPromise: false });
+        if (ok !== "ok") throw new RmmzError(`Troop #${troopId} does not exist.`);
+        const limit = Date.now() + (step.timeout ?? 180) * 1000;
+        let state = null;
+        while (Date.now() < limit) {
+          state = JSON.parse(await session.eval(`JSON.stringify({ scene: SceneManager._scene.constructor.name, result: window.__rmmzBattle.result, turns: $gameTroop.turnCount(), busy: $gameMessage.isBusy(), inBattle: $gameParty.inBattle() })`, { awaitPromise: false }));
+          if (session.errors.some(e => e.type === "error-screen" || e.type === "exception")) break;
+          if (state.scene === "Scene_Gameover") break;
+          if (state.result !== null && state.scene === "Scene_Map") break;
+          if (state.busy || state.scene === "Scene_Battle") await session.press("ok");
+          await session.waitFrames(10);
+          if (step.maxTurns && state.turns > step.maxTurns) break;
+        }
+        await session.eval("if (window.__rmmzAuto) { Game_Actor.prototype.isAutoBattle = window.__rmmzAuto; window.__rmmzAuto = null; } true", { awaitPromise: false });
+        const party = JSON.parse(await session.eval(`JSON.stringify($gameParty.members().map(a => ({ name: a.name(), hp: a.hp, mhp: a.mhp, level: a.level })))`, { awaitPromise: false }));
+        entry.result = { outcome: state && state.scene === "Scene_Gameover" ? "game over" : ["win", "escape", "lose"][state ? state.result : -1] ?? "did not finish", turns: state ? state.turns : 0, party };
+        if (entry.result.outcome === "did not finish") throw new RmmzError(`The battle against troop #${troopId} did not finish (${state ? state.turns : 0} turns, scene ${state ? state.scene : "?"}).`);
+        if (step.expect && step.expect !== entry.result.outcome) {
+          entry.failed = [`battle outcome: expected ${step.expect}, got ${entry.result.outcome}`];
+          failed++;
+        }
       } else if (kind === "press") {
         await session.press(step.press);
       } else if (kind === "wait") {
@@ -461,7 +522,7 @@ export async function runScript(session, steps, { baseDir = "." } = {}) {
         }
         if ("text" in step.expect || "noText" in step.expect) spoken = "";
       } else {
-        throw new RmmzError(`Unknown step ${JSON.stringify(step)}. Use transfer, set, interact, talk, commonEvent, walk, press, wait, advance, expect, screenshot or eval.`);
+        throw new RmmzError(`Unknown step ${JSON.stringify(step)}. Use transfer, set, interact, talk, commonEvent, walk, battle, saveLoad, press, wait, advance, expect, screenshot or eval.`);
       }
       entry.ok = !entry.failed;
     } catch (e) {
@@ -485,6 +546,14 @@ export async function runScript(session, steps, { baseDir = "." } = {}) {
  * scrolls screen by screen and stitches the captures.
  */
 export async function screenshotWholeMap(session, file) {
+  // let the map's own setup (autorun tint, fades, weather ramp) finish, or the first
+  // screens are captured in a different light from the rest
+  for (let i = 0; i < 40; i++) {
+    const busy = await session.eval("!!($gameScreen._toneDuration > 0 || $gameScreen._brightness < 255 || $gameScreen._weatherDuration > 0 || $gameMap.isEventRunning())", { awaitPromise: false }).catch(() => false);
+    if (!busy) break;
+    await session.waitFrames(10);
+  }
+  await session.waitFrames(6);
   const { Image, decodePng, writePng } = await import("./png.mjs");
   const info = JSON.parse(await session.eval(`(() => {
     const s = SceneManager._scene;

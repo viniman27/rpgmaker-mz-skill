@@ -95,8 +95,14 @@ Sheets B-E have a left half (ids 0-127 of the sheet) and a right half (128-255) 
 side by side: an object never spans the middle. If a width seems to cross column 8, you
 misread the id.
 
-Existing maps are the other source of truth: `rmmz map tile <map> x,y` tells you which
-ids a mapper used for something you can see in `rmmz map render`.
+Existing maps are the other source of truth. `rmmz tileset used <id> --out used.png` lists
+the tiles the project's maps already use, most used first, with where: the project's own
+vocabulary, to reuse before reaching for something new. `rmmz map tile <map> x,y` tells
+you which ids a mapper used for something you can see in `rmmz map render`.
+
+Two ground kinds that look different in the catalog can be the same grey side by side:
+`rmmz tileset preview <id> --floors 2816,2864,2912 --out floors.png` lays them next to each
+other with their real borders.
 
 ## Step 2: write the blueprint
 
@@ -370,6 +376,12 @@ first build as finished, and do not hide the weaknesses.
 |---|---|
 | `map` | Id of an existing map to rebuild (resized to the rows) |
 | `new` | `{ name, tileset, parent, displayName }` to create a map instead |
+| `size` | `[width, height]`: lets `rows` be left out when the plan is given by `rooms` |
+| `ceiling` | Ground tile that fills everything outside the rooms |
+| `rooms` | `[{ name, x, y, w, h, wall, wallHeight, floor, overlay, region }]`: wall face and floor rectangles (`map-recipes.md`) |
+| `doors` | `[{ type: "bottom"\|"side"\|"back", x, y, width\|height, floor, mat, sheet, ... }]`: carved openings (`map-recipes.md`) |
+| `flags` | `{ block: [...], star: [...], pass: [...], counter: [...] }` by tile name, id or `"34-39"`: passability applied before building |
+| `events` | Simple interactive events owned by the plan: `name, x, y, sheet, index, text, speaker, transferTo, note, offset` |
 | `tileset` | Switch the map to another tileset id |
 | `entry` | `[x, y]` where the player arrives; used for the reachability check |
 | `use` | Path (relative to the blueprint) of a JSON file with shared `tiles` |
@@ -380,7 +392,7 @@ first build as finished, and do not hide the weaknesses.
 | `shadows` | `false` to skip automatic wall shadows |
 | `objects` | `[{ tile, x, y, layer }]`: tiles placed by coordinate; `layer` is `object` (default), `top` or `overlay` |
 | `mood` | `{ "tint": [r, g, b, gray], "weather": "rain"\|"storm"\|"snow", "power": 1-9 }`: a parallel event that keeps a screen tint and weather on this map |
-| `decor` | Decoration events: also `center: [x, y]` (aim by the art's centre), `footprint: [w, h]`, `block`, `blend: "add"`, `opacity`, `strength`; see below and `map-recipes.md`. Basic keys: `name, x, y, sheet` (or `tile`), `index, direction, pattern, priority, through, stepAnime, directionFix, note` |
+| `decor` | Decoration events: also `center: [x, y]` (aim by the art's centre), `offset: [dx, dy]` (pixels, needs the helper plugin), `animate: "directions"`, `footprint: [w, h]`, `block`, `blend: "add"`, `opacity`, `strength`; see below and `map-recipes.md`. Basic keys: `name, x, y, sheet` (or `tile`), `index, direction, pattern, priority, through, stepAnime, directionFix, note` |
 
 `rmmz map build <file> [--render out.png] [--no-grid] [--no-labels] [--dry-run] [--json]`.
 The render has a coordinate ruler and event labels by default; drop them for a clean
@@ -397,6 +409,8 @@ rmmz map check <id> [--from x,y] [--runtime]   reachability from the entry point
 rmmz playtest --map <id> --whole-map out.png   in-game picture of the entire map, player hidden
 rmmz map copy <src> <x0,y0> <x1,y1> <dst> <x,y> [--from <other project or Map.json>]
 rmmz map shadows <id>                    recompute wall shadows after manual painting
+rmmz map register <id> [--name N]        add a MapNNN.json that is missing from the map list
+rmmz map check <id> --runtime --picture p.png   the map with reachable (green) and unreachable (red) tiles drawn on it
 rmmz map paint ...                       single tiles and rectangles (maps-and-tiles.md)
 ```
 

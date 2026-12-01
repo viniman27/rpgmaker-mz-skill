@@ -1,6 +1,6 @@
 ---
 name: rpgmaker-mz
-description: Develop RPG Maker MZ games - read, validate, edit and playtest a project's data (maps, events, common events, database, switches and variables), write and lint MZ plugins, and manage js/plugins.js. Use this whenever the work touches an RPG Maker MZ project (a folder with game.rmmzproject, data/System.json, data/MapNNN.json, js/rmmz_*.js or js/plugins/), or the user mentions RPG Maker, RMMZ, MZ plugins, plugin commands, event commands, common events, switches/variables, tilesets, notetags, or asks to add an NPC, cutscene, shop, quest, item, enemy or map to such a game - even if they do not name the engine. Also use it to find out why an MZ game crashes, soft-locks, or shows "Failed to load".
+description: Develop RPG Maker MZ games - read, validate, edit and playtest a project's data (maps, events, common events, database, switches and variables), design and build maps from a tileset or asset pack and render them to images, write, lint and load-check MZ plugins, and manage js/plugins.js. Use this whenever the work touches an RPG Maker MZ project (a folder with game.rmmzproject, data/System.json, data/MapNNN.json, js/rmmz_*.js or js/plugins/), or the user mentions RPG Maker, RMMZ, MZ plugins, plugin commands, event commands, common events, switches/variables, tilesets, autotiles, passability, notetags, or asks to add or change an NPC, cutscene, shop, quest, item, enemy, battle, room, building or map in such a game, to decorate or lay out a level, to translate its text, or to check it before release - even if they do not name the engine. Also use it to find out why an MZ game crashes, soft-locks, blocks the player, or shows "Failed to load".
 compatibility: Node.js 18+ (the playtest command needs Node 22+ and either the RPG Maker MZ install or a Chromium-family browser). No npm install.
 ---
 
@@ -22,7 +22,8 @@ accepts `--json`. Run `rmmz help` for the full list.
 1. **Orient.** `rmmz info`, then `rmmz validate`. Know what was already broken before
    you touch anything, so you do not get blamed for it or build on top of it.
    `rmmz world` shows how the maps connect; `rmmz diff` shows what changed since the
-   last commit.
+   last commit; `rmmz notes` shows the notetags the project's plugins are configured
+   with, which new events and items usually have to copy.
 2. **Read through the tool, not the raw JSON.** `rmmz map show 3`, `rmmz event show 3 6`,
    `rmmz ce show 1`, `rmmz refs switch 12`, `rmmz find "text"`. The decompiled view is a
    fraction of the size of the JSON, resolves every id to its name, and numbers each
@@ -182,9 +183,10 @@ You can build maps, including with a tileset the user hands you, but only by loo
    them, note the ids and sizes of what you will use, and confirm multi-tile objects
    with `rmmz tileset preview`. (A new graphics pack is
    registered first with `rmmz tileset add`, then given passability with `tileset flag`.)
-2. Write a blueprint: a legend of characters and rows of text. `rmmz map build
-   plan.json --render out.png` turns it into tiles with autotile borders and wall
-   shadows, and renders the result.
+2. Write a blueprint: rooms and doors as rectangles, or a legend of characters and
+   rows of text, plus furniture by coordinate. `rmmz map build plan.json --render
+   out.png` turns it into tiles with autotile borders and wall shadows, and renders
+   the result.
 3. Open the render, fix what is wrong, build again. Then `rmmz map check <id>` for
    reachability (`--runtime` asks the running game, which is the only correct answer
    when a plugin handles collision) and `rmmz playtest --map <id>,x,y --screenshot`
@@ -208,6 +210,10 @@ buildings, night and light, big solid objects.
   `registerCommand`, name mismatches, `@base`/`@orderAfter` against the real load order.
   `rmmz plugin conflicts` lists engine methods that one plugin replaces outright after
   another plugin changed them, the usual cause of "it broke when I added plugin X".
+- `rmmz plugin check <Name>` runs the file's load-time code against stand-ins for the
+  engine: load errors, unregistered commands and misspelt parameter names, without
+  needing the game. Lint reads the text and does not catch a parameter read under the
+  wrong name; run both.
 - Configure with `rmmz plugin set <name> param=value` and order with `rmmz plugin move`.
   Do not edit `js/plugins.js` by hand, and never edit `js/rmmz_*.js`: put behaviour
   changes in a plugin that aliases the original method.
@@ -236,6 +242,14 @@ editor's playtest), otherwise a headless browser. Writing save files is blocked 
 a playtest (autosave would otherwise overwrite the developer's own slot); `--allow-save`
 lifts that, so ask first. Look at the screenshots: a map can load without errors and
 still be visibly wrong. Details, limits and scripted checks are in `references/playtest.md`.
+
+## Before shipping
+
+`rmmz deploy-check` lists what should not go out or will break a build: backup and
+leftover files in `data/` and `js/`, plugin settings that look like development aids,
+maps missing from the map list, missing or wrongly-cased assets, files nothing
+references. Run it with `rmmz validate` and `rmmz playtest --tour` before a release;
+report the findings, and delete nothing without asking.
 
 ## Reference map
 

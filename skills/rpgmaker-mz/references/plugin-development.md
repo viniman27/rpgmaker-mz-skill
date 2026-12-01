@@ -33,6 +33,7 @@ rmmz plugin new QuestLog --desc "Quest journal." --author "You" \
      --command "add(questId:number,silent:boolean=false)" --command clear --enable
 ... write the code ...
 rmmz plugin lint QuestLog
+rmmz plugin check QuestLog                     run its load-time code against stand-ins for the engine
 rmmz plugin set QuestLog maxActive=8
 rmmz playtest --new-game --eval 'PluginManager.callCommand($gameMap._interpreter, "QuestLog", "add", {questId: "1", silent: "false"}); $gameSystem.questLog()'
 ```
@@ -342,6 +343,13 @@ Many plugin suites document a required order (tiers); respect it and re-run
 
 - `rmmz plugin lint <name>` first: it finds syntax errors with line numbers and the
   name mismatches that otherwise only fail at runtime.
+- `rmmz plugin check <name>` executes the file's top-level code with every engine global
+  replaced by a stand-in. It needs no engine files and reports: an exception thrown while
+  loading (with the line), `@command`s that were not registered, commands registered
+  under a name other than the file's, and parameters read under a name the header does
+  not declare (the classic typo that silently yields `undefined`). "Declared but not
+  read while loading" is only a note: plugins that fetch parameters through a helper
+  library or lazily look that way. It says nothing about what the plugin does at runtime.
 - `rmmz playtest --new-game` reports uncaught exceptions with file and line, and the
   text of the engine's error screen. `--eval` runs any expression in the game.
 - In a manual playtest: F8 opens DevTools (console, breakpoints), F5 reloads, F9 opens
