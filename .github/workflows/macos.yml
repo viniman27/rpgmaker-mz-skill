@@ -1,0 +1,14 @@
+name: macOS (manual)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node --test tests/core.test.mjs tests/cli.test.mjs tests/trace.test.mjs tests/design.test.mjs tests/analysis.test.mjs

@@ -8,17 +8,14 @@ on:
 jobs:
   test:
     runs-on: ${{ matrix.os }}
-    # Hosted macOS runners are often unavailable for long stretches; a job that never
-    # starts should not mark the whole run as failed.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    # macOS is not in the matrix: hosted macOS runners are frequently unavailable and a
+    # job that is never picked up is cancelled, which fails the whole run. Run the suite
+    # on macOS by hand with the workflow_dispatch trigger below when needed.
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
         node: [20, 22, 24]
-        include:
-          - os: macos-latest
-            node: 22
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
