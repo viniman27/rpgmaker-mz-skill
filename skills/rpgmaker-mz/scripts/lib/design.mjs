@@ -168,6 +168,23 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
 
   // ---- passability declared by the blueprint -----------------------------
   if (bp.flags && tileset) {
+    // The tileset is shared: remember how the other maps that use it walk now, to say
+    // afterwards exactly what these flags changed for them.
+    const walk = id => {
+      const m = project.map(id);
+      const cells = new Set();
+      for (let y = 0; y < m.height; y++) for (let x = 0; x < m.width; x++) if (passableMask(m, tileset.flags, x, y) !== 0) cells.add(`${x},${y}`);
+      let cut = [];
+      try {
+        cut = reachability(project, id).unreachable.map(e => e.name || `#${e.id}`);
+      } catch {
+        /* a map that cannot be analysed is reported by validate */
+      }
+      return { cells, cut };
+    };
+    const sharing = project.mapIds().filter(id => id !== mapId && (() => { try { return project.map(id).tilesetId === tileset.id; } catch { return false; } })());
+    const before = new Map(sharing.map(id => [id, walk(id)]));
+    let anyChange = 0;
     for (const [what, list] of Object.entries(bp.flags)) {
       const ids = new Set();
       for (const item of [].concat(list)) {
@@ -179,9 +196,23 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
         }
       }
       const changed = setTileFlags(project, tileset.id, [...ids], what);
+      anyChange += changed;
       if (changed) {
         const others = flagImpact(project, tileset.id, [...ids]).filter(m => m.mapId !== mapId && m.tiles.length);
-        notesEarly.push(`flags: ${changed} tile(s) set to "${what}" on tileset #${tileset.id}${others.length ? `; also affects ${others.map(m => `map #${m.mapId}`).join(", ")} (re-check them)` : ""}.`);
+        notesEarly.push(`flags: ${changed} tile(s) set to "${what}" on tileset #${tileset.id}${others.length ? `; also affects ${others.map(m => `map #${m.mapId}`).join(", ")}` : ""}.`);
+      }
+    }
+    if (anyChange) {
+      for (const id of sharing) {
+        const a = before.get(id);
+        const b = walk(id);
+        const closed = [...a.cells].filter(c => !b.cells.has(c));
+        const opened = [...b.cells].filter(c => !a.cells.has(c));
+        const lost = b.cut.filter(n => !a.cut.includes(n));
+        if (!closed.length && !opened.length && !lost.length) continue;
+        const some = l => l.slice(0, 6).map(c => `(${c})`).join(" ") + (l.length > 6 ? " ..." : "");
+        const text = `flags changed how map #${id} "${project.nameOf("map", id)}" walks:${closed.length ? ` ${closed.length} tile(s) became blocked ${some(closed)};` : ""}${opened.length ? ` ${opened.length} became walkable ${some(opened)};` : ""}${lost.length ? ` now unreachable there: ${lost.join(", ")};` : ""} look at it with rmmz map check ${id}.`;
+        (lost.length ? warnings : notesEarly).push(text);
       }
     }
   }

@@ -396,3 +396,20 @@ test("balance report and the move helpers inside run scripts", async () => {
     cleanup(root);
   }
 });
+
+test("blueprint flags report what they change on other maps that share the tileset", () => {
+  const root = makeProject();
+  try {
+    paint(root);
+    const p = new Project(root);
+    maps.setTile(p.map(2), 2, 2, 2, 9);
+    const bp = structuredClone(ROOMS);
+    bp.flags = { block: ["ceiling_kind", "wall_a", "wall_b", "table", "lamp"] };
+    const r = design.buildBlueprint(p, bp);
+    const all = [...r.notes, ...r.warnings].join("\n");
+    assert.match(all, /flags changed how map #2 "[^"]*" walks: 1 tile\(s\) became blocked \(2,2\)/);
+    assert.doesNotMatch(all, /flags changed how map #1 /);
+  } finally {
+    cleanup(root);
+  }
+});

@@ -483,6 +483,15 @@ commands.map = async (project, { pos, flags }) => {
     out(r.source === "runtime-pixel" ? "Legend: . reachable  # not reachable  E solid event" : "Legend: . reachable  # blocked  ? walkable but unreachable  E solid event  (blank) no tile");
     for (const e of r.events) if (!e.reachable) out(`  UNREACHABLE event #${e.id} "${e.name}" (${e.x},${e.y}) [${e.kind}]`);
     if (!r.unreachable.length && r.starts.length) out("Every interactive event can be reached.");
+    {
+      // an event that is meant to walk but stands in a wall never moves, and nothing else says so
+      const m = project.map(mapId);
+      const tf = project.table("tileset")[m.tilesetId]?.flags || [];
+      for (const ev of (m.events || []).filter(Boolean)) {
+        const walks = ev.pages.some(p => p.moveType === 1 || p.moveType === 2 || (p.moveType === 3 && (p.moveRoute?.list || []).some(c => c.code >= 1 && c.code <= 14)));
+        if (walks && !ev.pages.every(p => p.through) && maps.passableMask(m, tf, ev.x, ev.y) === 0) out(`  WARNING event #${ev.id} "${ev.name}" (${ev.x},${ev.y}) is set to move but stands on a blocked tile: it will never move. Put it on a walkable tile.`);
+      }
+    }
     out(flags.runtime
       ? "Whether an event can be triggered from where the player ends up is a separate question (interaction ranges, plugin colliders): prove it with a scripted `interact` step (rmmz playtest --script)."
       : "Based on tileset passability and solid events. Plugins that replace collision (pixel movement, collision maps) are not modelled; add --runtime to ask the running game instead.");
@@ -779,7 +788,14 @@ commands.tileset = async (project, { pos, flags }) => {
     const info = render.characterInfo(project, name);
     out(`${file}: ${name} — ${r.geometry.big ? "single character" : "8 characters (index 0-7)"}, frame ${r.geometry.frameW}x${r.geometry.frameH}px (${(r.geometry.frameW / ts).toFixed(1)} x ${(r.geometry.frameH / ts).toFixed(1)} tiles). An event shows one frame: rows are direction 2/4/6/8, columns are pattern 0/1/2. The frame's bottom centre sits on the event's tile.`);
     out("Where the drawn pixels sit relative to the event's tile (x: 0 = tile's left edge, y: 0 = tile's top; negative y is above the tile), and what the three patterns are:");
-    for (const row of info.rows) out(`  index ${row.index} direction ${row.direction}: ${row.widthTiles}x${row.heightTiles} tiles, x ${row.left}..${row.right}, y ${row.top}..${row.bottom} — ${row.patterns}`);
+    // a walking character has four near-identical rows: one line says it all
+    const byIndex = new Map();
+    for (const row of info.rows) byIndex.set(row.index, [...(byIndex.get(row.index) || []), row]);
+    for (const [index, rows] of byIndex) {
+      const alike = rows.length === 4 && rows.every(r => /^3 different/.test(r.patterns) && Math.abs(r.heightTiles - rows[0].heightTiles) < 0.25 && Math.abs(r.widthTiles - rows[0].widthTiles) < 0.4);
+      if (alike && !flags.all) out(`  index ${index}: a character facing 4 directions with walk frames, about ${rows[0].widthTiles}x${rows[0].heightTiles} tiles, y ${rows[0].top}..${rows[0].bottom} (direction 2 down, 4 left, 6 right, 8 up; pattern 1 is the standing frame)`);
+      else for (const row of rows) out(`  index ${row.index} direction ${row.direction}: ${row.widthTiles}x${row.heightTiles} tiles, x ${row.left}..${row.right}, y ${row.top}..${row.bottom} — ${row.patterns}`);
+    }
     out("To centre a picture on a spot, choose the event tile so that range covers it (e.g. art at y -4..1 is centred 1.5 tiles above the event).");
     return;
   }
@@ -1573,6 +1589,7 @@ commands.run = async (project, { pos, flags }) => {
   const mod = await import(pathToFileURL(file).href + `?t=${Date.now()}`);
   if (typeof mod.default !== "function") throw new RmmzError(`${file} must \`export default async function (api) { ... }\`.`);
   const logs = [];
+  if (flags["dry-run"] && !flags.json) out("Dry run: the script runs on the data in memory and its own messages below describe that; nothing is written.");
   const api = {
     project, args: pos.slice(1), flags,
     EventBuilder: builder.EventBuilder, cond: builder.cond, move: builder.move, route: builder.route, page: builder.page, event: builder.event,

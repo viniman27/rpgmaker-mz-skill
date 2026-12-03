@@ -478,12 +478,12 @@ export function characterInfo(project, name) {
         return drawn ? changed / drawn : 0;
       };
       const d = Math.max(diff(1), diff(2));
-      const kind = boxes.filter(Boolean).length < 3 ? "partly empty" : d < 0.01 ? "static (3 identical patterns)" : d < 0.2 ? "probably an animation (stepAnime) - confirm on the picture" : "3 different pictures (pick one pattern, no stepAnime)";
+      const kind = boxes.filter(Boolean).length < 3 ? "partly empty" : d < 0.01 ? "static (3 identical patterns)" : d < 0.2 ? "probably an animation (stepAnime) - confirm on the picture" : "3 different pictures (walk frames if this is a person; otherwise separate objects or poses: pick one pattern, no stepAnime)";
       const b = boxes.find(Boolean);
       // event tile: horizontally centred on the frame, bottom of the frame = bottom of the tile (minus 6px unless an object sheet)
       const shift = g.object ? 0 : 6;
       const left = (b.x - (g.frameW - ts) / 2) / ts;
-      const top = (b.y + shift - (g.frameH - ts)) / ts;
+      const top = (b.y - shift - (g.frameH - ts)) / ts; // characters are drawn 6px higher than objects
       rows.push({ index, direction, patterns: kind, widthTiles: +(b.w / ts).toFixed(2), heightTiles: +(b.h / ts).toFixed(2), left: +left.toFixed(2), top: +top.toFixed(2), right: +(left + b.w / ts).toFixed(2), bottom: +(top + b.h / ts).toFixed(2) });
     });
   });
