@@ -413,3 +413,25 @@ test("blueprint flags report what they change on other maps that share the tiles
     cleanup(root);
   }
 });
+
+test("blueprint events: state hooks by name, object sheets keep their row", () => {
+  const root = makeProject();
+  try {
+    paint(root);
+    writePng(path.join(root, "img/characters/!Door.png"), new Image(576, 384));
+    const p = new Project(root);
+    p.system.switches[3] = "clock_indoors";
+    p.data("CommonEvents")[1].name = "Clock: apply";
+    const bp = structuredClone(ROOMS);
+    bp.events = [{ name: "exit", x: 4, y: 14, sheet: "!Door", transferTo: [1, 2, 2], switches: { clock_indoors: false }, variables: { 4: 7 }, commonEvent: "Clock: apply" }];
+    const r = design.buildBlueprint(p, bp);
+    const page = p.map(r.mapId).events.find(e => e && e.name === "exit").pages[0];
+    assert.deepEqual(page.list.map(c => c.code), [121, 122, 117, 201, 0]);
+    assert.deepEqual(page.list[0].parameters, [3, 3, 1]);
+    assert.equal(page.directionFix, true);
+    bp.events[0].switches = { nope: true };
+    assert.throws(() => design.buildBlueprint(p, bp), /no switch named "nope"/);
+  } finally {
+    cleanup(root);
+  }
+});

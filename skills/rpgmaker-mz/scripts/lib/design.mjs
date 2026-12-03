@@ -454,7 +454,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
   // tile id -> the multi-tile piece it belongs to (from "tiles"), so that a table two
   // tiles deep is measured as one table and not as two unrelated cells
   const pieceOf = new Map();
-  for (const v of Object.values(bp.tiles || {})) {
+  for (const v of Object.values(tiles || {})) {
     if (!v || typeof v !== "object" || !Number.isInteger(v.id) || v.id >= TILE.A1) continue;
     const w = v.w ?? 1, h = v.h ?? 1;
     if (w === 1 && h === 1 && !Number.isFinite(v.surface)) continue;
@@ -611,6 +611,17 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     const b = new EventBuilder();
     if (e.se) b.se(e.se);
     for (const m of [].concat(e.text ?? [])) b.text(String(m), { name: e.speaker || "" });
+    // "switches" / "variables" / "commonEvent": by id or by name, run before the transfer.
+    // This is how a door tells a project-wide system (a clock, a quest) what happened.
+    const idOf = (kind, key, names) => {
+      if (/^\d+$/.test(String(key))) return Number(key);
+      const found = names.findIndex(n => n === key);
+      if (found < 1) throw new RmmzError(`${label}: there is no ${kind} named ${JSON.stringify(key)}.`);
+      return found;
+    };
+    for (const [k, v] of Object.entries(e.switches || {})) b.switch(idOf("switch", k, project.system.switches), !!v);
+    for (const [k, v] of Object.entries(e.variables || {})) b.variable(idOf("variable", k, project.system.variables), "=", v);
+    for (const ce of [].concat(e.commonEvent ?? [])) b.commonEvent(idOf("common event", ce, project.table("commonEvent").map(c => (c ? c.name : null))));
     if (Array.isArray(e.transferTo)) {
       // the map's mood (tint, weather) would follow the player out: undo it on the way
       if (bp.mood && e.resetMood !== false) {
@@ -620,14 +631,14 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
       b.transfer(e.transferTo[0], e.transferTo[1], e.transferTo[2], { direction: e.transferTo[3] ?? "retain" });
     }
     if (Array.isArray(e.commands)) b.raw(e.commands);
-    if (!e.text && !e.transferTo && !e.commands) warnings.push(`${label}: has no "text", "transferTo" or "commands"; it does nothing when used.`);
+    if (!e.text && !e.transferTo && !e.commands && !e.switches && !e.variables && e.commonEvent === undefined) warnings.push(`${label}: has no "text", "transferTo" or "commands"; it does nothing when used.`);
     const ev = {
       id: 0, name: e.name, x: e.x, y: e.y,
       note: EVENT_TAG + (Array.isArray(e.offset) ? ` <offset:${Math.round(e.offset[0])},${Math.round(e.offset[1])}>` : "") + (e.note ? " " + e.note : ""),
       pages: [page({
         image: e.sheet ? { characterName: e.sheet, characterIndex: e.index ?? 0, direction: e.direction ?? 2, pattern: e.pattern ?? 1 } : undefined,
         priority: e.priority ?? (e.sheet ? "same" : "below"), trigger: e.trigger ?? "action", through: !!e.through,
-        directionFix: e.directionFix ?? false, stepAnime: !!e.stepAnime, list: b,
+        directionFix: e.directionFix ?? /^[!$]*!/.test(String(e.sheet || "").split("/").pop()), stepAnime: !!e.stepAnime, list: b,
       })],
     };
     decor.push({ id: addEvent(map, ev), name: e.name, x: e.x, y: e.y, interactive: true });
@@ -1032,7 +1043,14 @@ export function buildWorld(project, plan, { baseDir = "." } = {}) {
   }
   const built = {};
   for (const e of Object.values(entries)) {
-    if (e.bp) built[e.key] = buildBlueprint(project, e.bp, { baseDir: e.dir });
+    if (e.bp) {
+      try {
+        built[e.key] = buildBlueprint(project, e.bp, { baseDir: e.dir });
+      } catch (err) {
+        if (err instanceof RmmzError) throw new RmmzError(`maps.${e.key}: ${err.message}`);
+        throw err;
+      }
+    }
     e.mapId = e.bp ? built[e.key].mapId : e.mapId;
   }
   // Where does somebody coming through a door stand? Next to it, facing away from it.

@@ -76,6 +76,11 @@ doorway; keep `rows`/`legend` for irregular details and `objects` for furniture.
   `offset`. They are recreated on every build, found by `name`, and a playtest script
   can use the name: `{ "interact": "receptionist" }`. Anything with branches, switches or
   several pages is an ordinary event made with `rmmz run`, which rebuilds leave alone.
+- `switches`, `variables` (`{ "name or id": value }`) and `commonEvent` (name or id) run
+  before the transfer: the hook for project-wide systems, such as telling a clock that
+  the player went indoors (`systems.md`). They work on linked events of a world plan too.
+- An event whose sheet is an object sheet (`!` in the file name: doors, chests) keeps its
+  direction row; give `"directionFix": false` to let it turn.
 - A transfer made with `transferTo` resets the map's `mood` (tint, weather) first, so it
   does not follow the player out; `"resetMood": false` keeps it.
 - Events that the player must be able to use across a counter, or that the project's
@@ -345,7 +350,7 @@ The top face is estimated (a little under half-way down the drawn part of the
 furniture). That is right for most tables and counters and wrong for tall pieces:
 when the render shows an object floating or sinking, measure the furniture once on a
 `tileset preview` and declare `"surface"` (pixels from the top of the piece to where
-things rest) on its entry in `tiles`, and every object on it lines up. A piece declared
+things rest) on its entry in `tiles` (inline or in the shared `use` file), and every object on it lines up. A piece declared
 with `w`/`h` is measured as a whole, so an object in the front row of a table two tiles
 deep still lands on the table top. Use this instead
 of a small tile on the `top` layer, which is stuck at the cell centre.
@@ -481,6 +486,9 @@ room does not scale by itself.
   every block a purpose and a landmark (a sign, a statue, a wreck, a lit shopfront)
   that can be seen from the next block. Then detail block by block, rendering with
   `--crop` to judge each at the scale the player sees.
+- **Generate long rows with a script.** Fifty-character rows typed by hand go wrong by
+  one. Write a small Node script that fills a 2D array from rectangles and prints the
+  blueprint JSON, and keep it next to the plan: changing a block is then one number.
 - **Lay the skeleton with the coarse tools**, then refine: `rooms` for buildings,
   `rows`/`legend` for roads and ground, or `rmmz map paint` rectangles on an existing
   map. Legend rows of sixty characters are easy to get wrong by one: check with

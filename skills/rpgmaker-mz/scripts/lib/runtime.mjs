@@ -446,7 +446,8 @@ export async function runScript(session, steps, { baseDir = "." } = {}) {
           const pixel = await session.eval("__rmmzNav.pixel()", { awaitPromise: false });
           throw new RmmzError(
             `A player cannot trigger event #${id}: ${tried.length ? "tried " + tried.join("; ") : "no tile next to it (or on it) can be reached on foot"}.` +
-            (pixel ? " This project uses a pixel-movement plugin: an event on a blocked tile usually needs a larger interaction collider (see how the project's other events do it in their notes)." : "")
+            " Usual causes: the event's page changed while walking there (a clock or parallel event flipped a switch; check its conditions now), another event on the tile the player stands on or faces took the key press, or the event is erased or has no commands." +
+            (pixel ? " With this project's pixel-movement plugin, an event on a blocked tile also needs a larger interaction collider (see how the project's other events do it in their notes: rmmz notes)." : "")
           );
         }
         entry.transcript = await playOut(session, { choices: [...(step.choices || [])], inputs: [...(step.inputs || [])] });

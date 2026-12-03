@@ -83,7 +83,9 @@ export default async ({ project, ops, setList, cond }) => {
 - Start the clock from the opening: set the hour, turn `clock_running` on, call "apply".
   Turn it off during cutscenes, and it stops by itself during battles and menus.
 - The tint is global and follows the player. Doors into interiors turn `clock_indoors` on
-  and call "apply" before the transfer; doors out turn it off and call "apply". A
+  and call "apply" before the transfer; doors out turn it off and call "apply". On a
+  blueprint event that is two keys, by name, and they survive every rebuild and world
+  build: `"switches": { "clock_indoors": true }, "commonEvent": "Clock: apply time of day"`. A
   blueprint map with its own `mood` should not also be tinted by the clock: pick one.
 - Show the time with `\V[n]` in a message, or a small plugin window; do not use a
   picture per minute.
@@ -208,6 +210,11 @@ asserts the result:
 ]
 ```
 
+Stop the clock while a script walks about (`"switch": { "<clock_running>": false }`) and
+advance it yourself with the common event: a tick in the middle of a walk can flip a
+phase and change the page of the event the script was heading for, and the failure
+then looks like an unreachable event.
+
 Test at least: a boundary (23:30 plus 45 minutes), the state after save and load, each
 branch of every choice, and the losing branch of every battle the system starts.
 
@@ -231,7 +238,8 @@ the level the player is expected to have there (`--level`).
 rmmz playtest --battle <troopId> --runs 10 [--level N]
 ```
 
-then fights that troop in the real engine on auto-battle, with the party healed and
+then fights that troop in the real engine on auto-battle (allow about a minute per run:
+the battle plays at game speed and prints nothing until the end), with the party healed and
 reset to the same level before each run, and reports win rate, turns and HP left. That
 includes everything the arithmetic leaves out, but auto-battle plays without tactics: a
 human does better, so a 100% win rate with half the HP gone is a fair fight and a 60%
