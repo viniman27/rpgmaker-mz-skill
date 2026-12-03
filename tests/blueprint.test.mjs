@@ -279,3 +279,33 @@ test("blueprint: transfers undo the mood, and a walkable item on blocked furnitu
     cleanup(root);
   }
 });
+
+test("blueprint: \"on\" stands an object on the furniture in its cell", () => {
+  const root = makeProject();
+  try {
+    paint(root);
+    const p = new Project(root);
+    const bp = structuredClone(ROOMS);
+    bp.tiles.table.surface = 20;
+    bp.decor = [
+      { name: "mug", x: 2, y: 11, tile: "lamp", on: true },
+      { name: "mug2", x: 3, y: 11, tile: "lamp", on: true, offset: [3, 1] },
+      { name: "nowhere", x: 6, y: 12, tile: "lamp", on: true },
+    ];
+    const r = design.buildBlueprint(p, bp);
+    const ev = n => p.map(r.mapId).events.find(e => e && e.name === n);
+    // the test art fills every tile: the base of the mug is the bottom of its cell (48), the table top is at 20
+    assert.match(ev("mug").note, /<offset:0,-28>/);
+    assert.match(ev("mug2").note, /<offset:3,-27>/);
+    assert.equal(ev("mug").pages[0].through, true);
+    assert.doesNotMatch(ev("nowhere").note, /offset/);
+    assert.ok(r.warnings.some(w => /"nowhere": "on" needs a piece of furniture/.test(w)));
+    assert.ok(r.notes.some(n => /2 object\(s\) placed with "on"/.test(n)));
+    // it is decoration on a blocked table: the cell stays blocked
+    p.detectChanges();
+    p.save({ backup: false });
+    assert.equal(design.reachability(new Project(root), r.mapId).grid[11][2], "#");
+  } finally {
+    cleanup(root);
+  }
+});

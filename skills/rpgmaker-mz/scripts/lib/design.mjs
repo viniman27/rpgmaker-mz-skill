@@ -416,6 +416,82 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
   const decor = [];
   const sheetInfo = new Map();
   const expanded = [];
+  // ---- "on": rest a small object on the furniture in its cell ----------------
+  // The furniture's drawn pixels in that cell give where its top surface is; the
+  // object's own drawn pixels give where its base is. The difference is an offset.
+  const ts = project.system.tileSize || 48;
+  // tile id -> the multi-tile piece it belongs to (from "tiles"), so that a table two
+  // tiles deep is measured as one table and not as two unrelated cells
+  const pieceOf = new Map();
+  for (const v of Object.values(bp.tiles || {})) {
+    if (!v || typeof v !== "object" || !Number.isInteger(v.id) || v.id >= TILE.A1) continue;
+    const w = v.w ?? 1, h = v.h ?? 1;
+    if (w === 1 && h === 1 && !Number.isFinite(v.surface)) continue;
+    for (let dy = 0; dy < h; dy++) for (let dx = 0; dx < w; dx++) pieceOf.set(v.id + dx + dy * 8, { id: v.id, w, h, dx, dy, surface: v.surface });
+  }
+  let restArt = null;
+  let rested = 0;
+  const restOn = d => {
+    const label = `decor "${d.name || d.sheet || d.tile}"`;
+    if (!tileset) return null;
+    restArt = restArt || new TilesetArt(project, tileset);
+    const cell = new Image(ts, ts);
+    let declared;
+    let any = false;
+    let piece = null;
+    for (const z of [0, 1, 2, 3]) {
+      const id = getTile(map, d.x, d.y, z);
+      if (!id || isBlank(id)) continue;
+      // ground does not count as furniture, except table autotiles (the counter flag)
+      if (z < 2 && !((tileset.flags[id] | 0) & 0x80)) continue;
+      restArt.draw(cell, id, 0, 0);
+      any = true;
+      if (pieceOf.has(id)) piece = pieceOf.get(id);
+    }
+    const fb = any ? cell.bounds(0, 0, ts, ts) : null;
+    if (fb && piece) {
+      // vertical extent of the whole piece, expressed in this cell's coordinates
+      const whole = new Image(piece.w * ts, piece.h * ts);
+      for (let py = 0; py < piece.h; py++) for (let px = 0; px < piece.w; px++) restArt.draw(whole, piece.id + px + py * 8, px * ts, py * ts);
+      const wb = whole.bounds(0, 0, whole.width, whole.height);
+      if (wb) {
+        const top = wb.y - piece.dy * ts;
+        declared = Number.isFinite(piece.surface) ? piece.surface - piece.dy * ts : top + Math.round(wb.h * 0.45);
+      }
+    }
+    if (!fb) {
+      warnings.push(`${label}: "on" needs a piece of furniture (an object tile or a table autotile) in cell (${d.x},${d.y}); nothing is drawn there, so it was left on the grid.`);
+      return null;
+    }
+    const opt = typeof d.on === "object" ? d.on : {};
+    const at = typeof d.on === "string" ? ({ left: -1, center: 0, right: 1 }[d.on] ?? 0) : Number(opt.at) || 0;
+    // where things rest, in pixels from the top of the cell: declared, or a little under
+    // half-way down the drawn part (the top face of furniture seen from above and in front)
+    const surface = Number.isFinite(opt.surface) ? opt.surface : declared !== undefined ? declared : fb.y + Math.round(fb.h * 0.45);
+    let box; // the object's drawn pixels, in pixels relative to the cell
+    if (d.sheet) {
+      try {
+        if (!sheetInfo.has(d.sheet)) sheetInfo.set(d.sheet, characterInfo(project, d.sheet));
+      } catch (e) {
+        warnings.push(`${label}: ${e.message}`);
+        return null;
+      }
+      const dir = { down: 2, left: 4, right: 6, up: 8 }[d.direction] ?? d.direction ?? 2;
+      const row = sheetInfo.get(d.sheet).rows.find(r => r.index === (d.index ?? 0) && r.direction === dir);
+      if (!row) return null;
+      box = { l: row.left * ts, r: row.right * ts, b: row.bottom * ts };
+    } else {
+      const t = resolveTile(d.tile, tiles, "decor.tile");
+      const img = new Image(ts, ts);
+      restArt.draw(img, t.id, 0, 0);
+      const b = img.bounds(0, 0, ts, ts);
+      if (!b) return null;
+      box = { l: b.x, r: b.x + b.w, b: b.y + b.h };
+    }
+    const room = Math.max(0, (fb.w - (box.r - box.l)) / 2);
+    rested++;
+    return [Math.round(fb.x + fb.w / 2 - (box.l + box.r) / 2 + at * room), Math.round(surface - box.b)];
+  };
   for (const raw of [...doorDecor, ...(bp.decor || [])]) {
     const d = { ...raw };
     // "center": [x, y] places the event so that the drawn art is centred on that cell
@@ -432,6 +508,15 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
         warnings.push(`decor "${d.name || d.sheet}": ${e.message}`);
       }
       if (d.x === undefined) [d.x, d.y] = d.center;
+    }
+    if (d.on && Number.isInteger(d.x) && Number.isInteger(d.y) && inBounds(map, d.x, d.y)) {
+      const o = restOn(d);
+      if (o) {
+        d.offset = [o[0] + (d.offset?.[0] ?? 0), o[1] + (d.offset?.[1] ?? 0)];
+        // it is part of the furniture now: it must not block or open the cell by itself
+        d.through = d.through ?? true;
+        d.block = d.block ?? false;
+      }
     }
     // "strength": n stacks n copies; one soft glow sprite is often too faint to read as light
     const copies = Math.max(1, Math.min(4, Number(d.strength) || 1));
@@ -517,7 +602,8 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     decor.push({ id: addEvent(map, ev), name: e.name, x: e.x, y: e.y, interactive: true });
   }
   notes.push(...notesEarly);
-  if ([...(bp.decor || []), ...(bp.events || [])].some(d => Array.isArray(d.offset)) && !project.plugins.some(p => p.name === OFFSET_PLUGIN && p.status)) {
+  if (rested) notes.push(`${rested} object(s) placed with "on" were aligned to the furniture under them. Check them on the render: if one floats or sinks, give the furniture a "surface" (pixels from the top of its cell to where things rest) in "tiles", or the object "on": { "surface": n }.`);
+  if ((rested || [...(bp.decor || []), ...(bp.events || [])].some(d => Array.isArray(d.offset))) && !project.plugins.some(p => p.name === OFFSET_PLUGIN && p.status)) {
     warnings.push(`"offset" is written to the event notes, but the game only applies it with the helper plugin: rmmz plugin helper ${OFFSET_PLUGIN}. Until then those objects sit on the grid.`);
   }
   if (bp.entry === undefined && doorEntry) bp = { ...bp, entry: doorEntry };

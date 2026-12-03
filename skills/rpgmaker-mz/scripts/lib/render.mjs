@@ -554,7 +554,8 @@ export function renderMap(project, mapId, opts = {}) {
         continue;
       }
       if (g && g.tileId > 0) {
-        art.draw(img, g.tileId, cx, cy);
+        const off = /<offset:\s*(-?\d+)\s*,\s*(-?\d+)\s*>/i.exec(ev.note || "");
+        art.draw(img, g.tileId, cx + (off ? Number(off[1]) : 0), cy + (off ? Number(off[2]) : 0));
         drawn = true;
       } else if (g && g.characterName) {
         if (!sheets.has(g.characterName)) {

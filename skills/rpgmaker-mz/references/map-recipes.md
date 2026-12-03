@@ -321,6 +321,33 @@ a blueprint, any `decor` or `events` entry takes `"offset": [dx, dy]`:
 - Wall items: a few pixels up or sideways breaks a row of evenly spaced posters.
 - Glows and lights: fine alignment over their source.
 
+**Things on furniture.** A bottle on a counter or a monitor on a desk should not be
+placed by guessing an offset. Put the decoration in the furniture's cell with `"on"`:
+
+```json
+"tiles": { "desk": { "id": 264, "w": 2, "h": 1, "surface": 20 }, "counter": 2960 },
+"decor": [
+  { "name": "monitor", "x": 8, "y": 6, "sheet": "!Props", "index": 3, "on": true },
+  { "name": "mug",     "x": 9, "y": 6, "sheet": "!Props", "index": 5, "on": "right" },
+  { "name": "bottle",  "x": 4, "y": 9, "tile": 187, "on": { "at": -0.5 } }
+]
+```
+
+The build looks at the pixels the furniture draws in that cell and at the pixels of the
+object, and computes the offset that stands the object's base on the furniture's top
+face, centred on it. `"on": "left" | "right"` or `{ "at": -1..1 }` slides it along the
+surface; an `offset` on the same entry is added on top, for a last nudge. Such an object
+is passable and never changes whether the cell is walkable: the furniture decides.
+
+The top face is estimated (a little under half-way down the drawn part of the
+furniture). That is right for most tables and counters and wrong for tall pieces:
+when the render shows an object floating or sinking, measure the furniture once on a
+`tileset preview` and declare `"surface"` (pixels from the top of the piece to where
+things rest) on its entry in `tiles`, and every object on it lines up. A piece declared
+with `w`/`h` is measured as a whole, so an object in the front row of a table two tiles
+deep still lands on the table top. Use this instead
+of a small tile on the `top` layer, which is stuck at the cell centre.
+
 Without the plugin the offsets are written but ignored in game (the build warns). The
 static render applies them either way.
 

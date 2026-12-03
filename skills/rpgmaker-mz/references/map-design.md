@@ -392,7 +392,7 @@ first build as finished, and do not hide the weaknesses.
 | `shadows` | `false` to skip automatic wall shadows |
 | `objects` | `[{ tile, x, y, layer }]`: tiles placed by coordinate; `layer` is `object` (default), `top` or `overlay` |
 | `mood` | `{ "tint": [r, g, b, gray], "weather": "rain"\|"storm"\|"snow", "power": 1-9 }`: a parallel event that keeps a screen tint and weather on this map |
-| `decor` | Decoration events: also `center: [x, y]` (aim by the art's centre), `offset: [dx, dy]` (pixels, needs the helper plugin), `animate: "directions"`, `footprint: [w, h]`, `block`, `blend: "add"`, `opacity`, `strength`; see below and `map-recipes.md`. Basic keys: `name, x, y, sheet` (or `tile`), `index, direction, pattern, priority, through, stepAnime, directionFix, note` |
+| `decor` | Decoration events: also `center: [x, y]` (aim by the art's centre), `offset: [dx, dy]` (pixels, needs the helper plugin), `on: true` (stand it on the furniture in its cell, aligned from the pixels), `animate: "directions"`, `footprint: [w, h]`, `block`, `blend: "add"`, `opacity`, `strength`; see below and `map-recipes.md`. Basic keys: `name, x, y, sheet` (or `tile`), `index, direction, pattern, priority, through, stepAnime, directionFix, note` |
 
 `rmmz map build <file> [--render out.png] [--no-grid] [--no-labels] [--dry-run] [--json]`.
 The render has a coordinate ruler and event labels by default; drop them for a clean
