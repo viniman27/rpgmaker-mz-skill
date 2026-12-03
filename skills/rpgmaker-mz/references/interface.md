@@ -172,6 +172,10 @@ Scene_Map.prototype.createAllWindows = function() {
   `lineHeight()`.
 - Icons: `this.drawIcon(iconIndex, x, y)`; faces: `this.drawFace(name, index, x, y, w, h)`;
   text with `\C[n]`, `\I[n]`, `\V[n]`: `this.drawTextEx(text, x, y, width)`.
+- **Nothing wraps text.** `drawText` squeezes a line that is too wide and `drawTextEx`
+  lets it run past the edge (its width argument is ignored for layout). Break long text
+  yourself: write it with line breaks, or split it on words while
+  `this.textWidth(line + " " + word) <= this.innerWidth`.
 
 ## Main menu
 

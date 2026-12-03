@@ -99,6 +99,9 @@ Exit status is 0 when there are no errors, 1 otherwise. `--json` gives the full 
 
 Steps run in the order of the table. Anything not covered is a few lines of `--eval`.
 
+The game always runs **muted**: a test must not play music on the user's speakers.
+`--sound` turns audio on for the rare case of listening to a cue.
+
 ## Runners
 
 - **nwjs** — the NW.js shipped inside the RPG Maker MZ install (`nwjs-win/nw.exe`,
@@ -177,7 +180,7 @@ PASS
 | `{ "wait": frames }` | Let the game run |
 | `{ "expect": {...} }` | Assert. `switch`, `variable`, `item`, `weapon`, `armor`, `gold`, `map`, `scene`, `position` `[x, y]`, `party`, `selfSwitch` `[[m, e, "A", true]]`, `eventPage` `[[eventId, page]]` (which page is active; 0 = none), `text` / `noText` (substring, or a list, shown or not shown since the previous text expectation), `eval` (a JavaScript expression that must be truthy) |
 | `{ "screenshot": "file.png" }` | Relative to the script file |
-| `{ "wholeMap": "file.png" }` | The entire current map as the player sees it, in the state the script has reached (night set by the clock, a door already opened) |
+| `{ "wholeMap": "file.png" }` | The entire current map as the player sees it, in the state the script has reached (night set by the clock, a door already opened). The camera returns to the player afterwards |
 | `{ "ui": "dir" }` | The picture of every standard screen (`--ui`), with the party, items and state the script has set |
 | `{ "eval": "js" }` | Evaluate and print |
 

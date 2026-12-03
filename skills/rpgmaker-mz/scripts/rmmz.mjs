@@ -18,7 +18,7 @@ import { encodePng } from "./lib/png.mjs";
 
 const BOOLEAN_FLAGS = new Set([
   "json", "dry-run", "force", "info", "no-assets", "no-plugins", "help", "enable", "first", "last", "create",
-  "new-game", "use", "clear", "tour", "advance", "headed", "all", "unused", "regions", "no-backup", "strict", "version", "allow-save", "regex", "raw", "grid", "passability", "no-events", "no-labels", "no-grid", "overwrite-newer", "runtime", "database", "split", "echo", "detail",
+  "new-game", "use", "clear", "sound", "tour", "advance", "headed", "all", "unused", "regions", "no-backup", "strict", "version", "allow-save", "regex", "raw", "grid", "passability", "no-events", "no-labels", "no-grid", "overwrite-newer", "runtime", "database", "split", "echo", "detail",
 ]);
 
 function parseArgs(argv) {
@@ -1723,7 +1723,7 @@ commands.run = async (project, { pos, flags }) => {
 commands.playtest = async (project, { flags }) => {
   const { runPlaytest } = await import("./lib/playtest.mjs");
   const opts = {
-    runner: flags.runner, nwjs: flags.nwjs, browser: flags.browser, headed: !!flags.headed,
+    runner: flags.runner, nwjs: flags.nwjs, browser: flags.browser, headed: !!flags.headed, sound: !!flags.sound,
     timeout: flags.timeout ? int(flags.timeout, "--timeout") * 1000 : undefined,
     newGame: !!flags["new-game"],
     map: flags.map ? String(flags.map).split(",").map(n => int(n, "--map")) : undefined,
@@ -1796,6 +1796,7 @@ commands.playtest = async (project, { flags }) => {
       out(`${fights.length} auto-battle(s) against troop #${flags.battle}: ${wins.length} won (${Math.round((wins.length / Math.max(1, fights.length)) * 100)}%), ${mean(fights.map(f => f.result.turns)).toFixed(1)} turns on average${wins.length ? `, ${Math.round(mean(left) * 100)}% of the party's HP left after a win (worst ${Math.round(Math.min(...left) * 100)}%), ${mean(downs).toFixed(1)} member(s) down per win` : ""}.`);
       out("Auto-battle attacks with whatever the engine's auto-battle picks; a player who heals and focuses does better. Compare with the arithmetic view: rmmz balance.");
     }
+    for (const w of session.warnings) out(`WARN  [${w.type}] ${w.message}`);
     for (const e of session.errors) out(`ERROR [${e.type}]${e.context ? ` (${e.context})` : ""} ${e.message}`);
     out(ok ? "PASS" : "FAIL");
     return;
@@ -2003,7 +2004,7 @@ Test
            [--advance] [--wait frames] [--eval js | --eval-file f] [--screenshot file.png]
            [--whole-map file.png]         in-game picture of the entire map (with --map), player hidden
            [--ui dir] [--troop id] [--scenes Scene_A,Scene_B]   pictures of every standard screen (map, message, choices, menus, shop, battle, game over, title)
-           [--runner auto|nwjs|browser] [--nwjs path] [--browser path] [--headed] [--timeout sec]
+           [--runner auto|nwjs|browser] [--nwjs path] [--browser path] [--headed] [--sound] [--timeout sec]   (the game runs muted unless --sound)
            [--allow-save]                 (by default the game cannot write save files during a playtest)
   playtest --script steps.json           scripted run: transfer, set state, interact with events, choose, walk, battle, saveLoad, expect
   playtest --battle <troopId> [--runs N --level L]   fight a troop on auto-battle (N times: win rate, turns, HP left)

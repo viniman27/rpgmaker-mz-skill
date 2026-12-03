@@ -281,15 +281,17 @@ export class Session {
     let args;
     if (runner === "nwjs") {
       this.exe = nw;
-      // nw.App.argv[0] must be "test": that is what Utils.isOptionValid("test") reads.
-      args = [`--remote-debugging-port=${port}`, `--user-data-dir=${this.profile}`, project.root, "test"];
+      // "test" follows the app path as the editor passes it. NW.js also hands the game the
+      // switches that precede it, so Utils.isOptionValid("test") can still be false here.
+      // silent unless asked: a test run should not play the game's music on the user's speakers
+      args = [...(opts.sound ? [] : ["--mute-audio"]), `--remote-debugging-port=${port}`, `--user-data-dir=${this.profile}`, project.root, "test"];
     } else {
       this.exe = browser;
       this.server = await serveProject(project.root);
       url = `http://127.0.0.1:${this.server.port}/index.html?test`;
       args = [
         opts.headed ? "--new-window" : "--headless=new", `--remote-debugging-port=${port}`, `--user-data-dir=${this.profile}`,
-        "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--mute-audio",
+        "--no-first-run", "--no-default-browser-check", "--disable-extensions", ...(opts.sound ? [] : ["--mute-audio"]),
         "--autoplay-policy=no-user-gesture-required", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist",
         `--window-size=${opts.width},${opts.height}`, "about:blank",
       ];

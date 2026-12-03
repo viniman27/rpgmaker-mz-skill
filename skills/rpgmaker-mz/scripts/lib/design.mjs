@@ -270,6 +270,10 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
           if ((left && left < TILE.A3) || (right && right < TILE.A3)) continue; // beside floor rows the divider keeps its top
           break;
         }
+        // Rooms that start at different rows: where one side is still floor, a wall face
+        // in the divider would stand in that room's light and show it to the other room.
+        const isFloor = t => t && t < TILE.A3;
+        if (isFloor(left) || isFloor(right)) continue;
         setTile(map, door.x, y, 0, makeAutotileId(autotileKind(face), 0));
       }
     } else if (type === "back") {

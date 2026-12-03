@@ -68,11 +68,30 @@ const NAV = `(() => {
     },
     pathTo(goalTiles) {
       const goals = new Set(goalTiles.map(t => t[0] + "," + t[1]));
-      const r = nav.flood([nav.here()], pos => { const t = nav.tileOf(pos); return goals.has(t[0] + "," + t[1]); });
+      const goal = pos => { const t = nav.tileOf(pos); return goals.has(t[0] + "," + t[1]); };
+      let r = nav.flood([nav.here()], goal);
+      let moved = null;
+      if (!r.found && r.prev.size <= 1 && pixel()) {
+        // Wedged: after pressing into something under pixel movement the player can end
+        // up overlapping a collider, where no step is free. Put the player on the centre
+        // of the nearest tile that can be walked away from and search again.
+        const from = nav.here();
+        const t0 = nav.tileOf(from);
+        const around = [];
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) around.push([t0[0] + dx, t0[1] + dy]);
+        around.sort((a, b) => Math.hypot(a[0] * ts() - from[0], a[1] * ts() - from[1]) - Math.hypot(b[0] * ts() - from[0], b[1] * ts() - from[1]));
+        for (const t of around) {
+          if (t[0] < 0 || t[1] < 0 || t[0] >= $dataMap.width || t[1] >= $dataMap.height) continue;
+          $gamePlayer.locate(t[0], t[1]);
+          r = nav.flood([nav.here()], goal);
+          if (r.found || r.prev.size > 1) { moved = { from: [from[0] / ts(), from[1] / ts()], to: t }; break; }
+        }
+        if (!moved) $gamePlayer.locate(t0[0], t0[1]);
+      }
       if (!r.found) return null;
       const dirs = [];
       for (let cur = r.found; ;) { const pr = r.prev.get(cur[0] + "," + cur[1]); if (!pr) break; dirs.push(pr[1]); cur = pr[0]; }
-      return { dirs: dirs.reverse(), step: r.step, end: nav.tileOf(r.found) };
+      return { dirs: dirs.reverse(), step: r.step, end: nav.tileOf(r.found), moved };
     },
     follow(dirs, step) {
       return new Promise(resolve => {
@@ -422,6 +441,7 @@ export async function runScript(session, steps, { baseDir = "." } = {}) {
         while (remaining.length && !triggered) {
           const route = JSON.parse(await session.eval(`JSON.stringify(__rmmzNav.pathTo(${JSON.stringify(remaining.map(g => g.tile))}))`, { awaitPromise: false }));
           if (!route) break;
+          if (route.moved) session._problem(session.warnings, "interact", `Before step ${n + 1} the player was stuck at (${route.moved.from.map(n => Math.round(n * 100) / 100).join(",")}), overlapping something, with no free step in any direction; the test moved them to (${route.moved.to.join(",")}) to go on. If a player can get into that spot, they get stuck there too: check the colliders around it.`);
           const goal = remaining.find(g => g.tile[0] === route.end[0] && g.tile[1] === route.end[1]);
           remaining = remaining.filter(g => g !== goal);
           const walked = await session.eval(`__rmmzNav.follow(${JSON.stringify(route.dirs)}, ${route.step})`);
@@ -661,7 +681,8 @@ export async function uiGallery(session, dir, opts = {}) {
   };
   const back = () => openScene(session, "map").catch(() => {});
   const sample = opts.text || "The quick brown fox jumps over the lazy dog.\nSecond line, with \\C[2]colour\\C[0] and \\I[84] an icon.\nThird line: 0123456789 ÁÉÍÓÚ ãõç.\nFourth line, the last that fits.";
-  const speaker = await session.eval("$gameParty.members()[0] ? $gameParty.members()[0].name() : 'Name'", { awaitPromise: false });
+  // a neutral name: the leader's own name would bring up a portrait plugin's picture over the windows
+  const speaker = opts.speaker || "Speaker";
 
   await take("01-map", async () => { await session.waitFrames(30); });
   await take("02-message", async () => { await showMessage(session, { text: sample, name: speaker }); });
@@ -739,7 +760,8 @@ export async function screenshotWholeMap(session, file) {
     }
   }
   writePng(file, out);
-  await session.eval("$gamePlayer.setTransparent(false); true", { awaitPromise: false });
+  await session.eval("$gamePlayer.setTransparent(false); $gamePlayer.center($gamePlayer.x, $gamePlayer.y); true", { awaitPromise: false });
+  await session.waitFrames(4);
   return { file, width: out.width, height: out.height, screens: xs.length * ys.length };
 }
 

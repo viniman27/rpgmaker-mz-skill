@@ -407,6 +407,12 @@ export function stateUsage(project, kind, id) {
       }
     });
   }
+  // note tags that read state: the light helper's own, and any tag whose value is this id under a name that says so
+  for (const mapId of project.mapIds()) {
+    const note = String(project.map(mapId).note || "");
+    const tag = kind === "switch" ? /<([\w-]*switch[\w-]*):\s*(\d+)\s*>/gi : /<([\w-]*var(?:iable)?[\w-]*):\s*(\d+)\s*>/gi;
+    for (const m of note.matchAll(tag)) if (Number(m[2]) === id) add(kind === "switch" ? 1 : null, "test", `map note <${m[1]}>`, project.label("map", mapId));
+  }
   const values = [...new Set(rows.filter(r => r.value !== null).map(r => r.value))].sort((a, b) => a - b);
   const stages = values.map(v => ({ value: v, set: rows.filter(r => r.value === v && r.role === "set"), test: rows.filter(r => r.value === v && r.role === "test") }));
   const loose = rows.filter(r => r.value === null);
