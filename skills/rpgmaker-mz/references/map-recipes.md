@@ -286,9 +286,18 @@ rmmz map build plan.json --render out.png
   the strength of the layer, 0 (full daylight) to 255 (as baked), eased over about a
   second. A clock sets it per phase instead of tinting the screen (`systems.md`).
   Interiors usually have no variable: they are lit the same at any hour.
-- Limits: the light is static (a flickering fire is still a glow sprite on top), things
-  that glow by themselves (neon, screens) are dimmed with their surroundings unless a
-  source sits on them, and the player carries no light.
+- **A flame**: `"light": { "color": "fire", "radius": 4, "flicker": true }` on a decoration
+  bakes most of its light (walls stop it) and adds a small live glow on the event that
+  flickers. Any event becomes a moving light with `<light:radius,#rrggbb>` or
+  `<light:radius,#rrggbb,flicker>` in its note (an NPC with a lantern); it goes out
+  when the event has no active page.
+- **A light the player carries**: `"player": 3` in `light` (radius in tiles), or
+  `"player": { "radius": 3, "color": "cold", "switch": "has_lantern" }` to tie it to a
+  switch. For caves and blackouts use it with `"ambient": "dark"` and few baked sources.
+- Limits: moving lights (flicker, event, player) are round and are not stopped by
+  walls, so keep them small (2-3 tiles) and let the baked picture carry the place; they
+  show in the game, not in the static render. Things that glow by themselves (neon,
+  screens) are dimmed with their surroundings unless a source sits on them.
 
 Additive glow sprites (below) are still right for a small halo around a bright object.
 Do not use both for the same lamp.

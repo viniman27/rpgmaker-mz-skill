@@ -524,3 +524,24 @@ test("flow diagram and stages of a variable", async () => {
     cleanup(root);
   }
 });
+
+test("moving lights: flicker on a decoration and a light the player carries", () => {
+  const root = makeProject();
+  try {
+    paint(root);
+    const bp = structuredClone(ROOMS);
+    bp.light = { ambient: "dark", player: { radius: 2.5, color: "cold", switch: 2 } };
+    bp.decor.push({ name: "brazier", x: 14, y: 12, tile: "lamp", light: { color: "fire", radius: 4, flicker: true } });
+    fs.writeFileSync(path.join(root, "lit.json"), JSON.stringify(bp));
+    const cli = rmmz(root, "map", "build", path.join(root, "lit.json"));
+    assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+    const map = new Project(root).map(3);
+    assert.match(map.note, /<lightmap:light_map003> <light-player:2\.5,#c8e1ff> <light-player-switch:2>/);
+    assert.match(map.events.find(e => e && e.name === "brazier").note, /<light:2\.2,#ff963c,flicker>/);
+    bp.light.player = { radius: 0 };
+    fs.writeFileSync(path.join(root, "lit.json"), JSON.stringify(bp));
+    assert.notEqual(rmmz(root, "map", "build", path.join(root, "lit.json")).status, 0);
+  } finally {
+    cleanup(root);
+  }
+});

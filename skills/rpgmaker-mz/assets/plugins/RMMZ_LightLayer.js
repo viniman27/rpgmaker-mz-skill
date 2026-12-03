@@ -4,7 +4,7 @@
 
 /*:
  * @target MZ
- * @plugindesc Shows a baked light-and-shadow picture over a map: <lightmap:name> in the map's note.
+ * @plugindesc Baked light and shadow over a map, plus moving lights: <lightmap:name> in the map's note.
  * @author rpgmaker-mz-skill
  *
  * @help RMMZ_LightLayer.js
@@ -21,9 +21,23 @@
  *                               the picture is applied, 0 (off) to 255 (full).
  *                               Changes are eased over about a second, so a
  *                               clock can fade night in and out.
+ *   <light-player:3>            optional: the player carries a light with a
+ *   <light-player:3,#ffd696>    radius of 3 tiles (and a colour).
+ *   <light-player-switch:12>    optional: only while switch 12 is ON
+ *                               (a lantern the player has to find or light).
+ *
+ * In an event's Note box:
+ *
+ *   <light:2>                   the event is a light with a radius of 2 tiles
+ *   <light:2,#ff963c>           with a colour
+ *   <light:2,#ff963c,flicker>   that flickers like a flame
+ *
+ * Event lights follow the event and go out when it has no active page or is
+ * erased. Moving lights are round and are not stopped by walls: keep them
+ * small, and let the baked picture carry the lighting of the place.
  *
  * The picture may be smaller than the map: it is stretched to cover it. It
- * scrolls with the map. Maps without the tag are not affected.
+ * scrolls with the map. Maps without <lightmap> are not affected.
  *
  * No parameters and no plugin commands. Nothing is stored in save data.
  */
@@ -33,6 +47,65 @@
 
     const meta = () => ($dataMap && $dataMap.meta) || {};
 
+    let glowBitmap = null;
+    const glow = () => {
+        if (!glowBitmap) {
+            const size = 128;
+            glowBitmap = new Bitmap(size, size);
+            const ctx = glowBitmap.context;
+            const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+            g.addColorStop(0, "rgba(255,255,255,1)");
+            g.addColorStop(0.35, "rgba(255,255,255,0.55)");
+            g.addColorStop(0.7, "rgba(255,255,255,0.16)");
+            g.addColorStop(1, "rgba(255,255,255,0)");
+            ctx.fillStyle = g;
+            ctx.fillRect(0, 0, size, size);
+            glowBitmap.baseTexture.update();
+        }
+        return glowBitmap;
+    };
+
+    const parseLight = text => {
+        const parts = String(text === true ? "" : text).split(",").map(s => s.trim());
+        const radius = Number(parts[0]) || 2;
+        const hex = parts.find(p => /^#[0-9a-f]{6}$/i.test(p));
+        return {
+            radius: radius,
+            tint: hex ? parseInt(hex.slice(1), 16) : 0xffd696,
+            flicker: parts.includes("flicker")
+        };
+    };
+
+    const makeGlow = spec => {
+        const sprite = new Sprite(glow());
+        sprite.anchor.set(0.5, 0.5);
+        sprite.blendMode = PIXI.BLEND_MODES.ADD;
+        sprite.tint = spec.tint;
+        sprite._spec = spec;
+        sprite._phase = Math.random() * 100;
+        return sprite;
+    };
+
+    const placeGlow = (sprite, x, y, visible) => {
+        const spec = sprite._spec;
+        sprite.visible = visible;
+        if (!visible) {
+            return;
+        }
+        let size = spec.radius * 2 * $gameMap.tileWidth();
+        let alpha = 1;
+        if (spec.flicker) {
+            const t = Graphics.frameCount + sprite._phase;
+            const n = Math.sin(t * 0.21) * 0.5 + Math.sin(t * 0.37 + 1.3) * 0.3 + Math.sin(t * 0.93) * 0.2;
+            size *= 1 + n * 0.06;
+            alpha = 0.86 + n * 0.14;
+        }
+        sprite.x = x;
+        sprite.y = y;
+        sprite.scale.set(size / 128, size / 128);
+        sprite.alpha = alpha;
+    };
+
     const _createLowerLayer = Spriteset_Map.prototype.createLowerLayer;
     Spriteset_Map.prototype.createLowerLayer = function() {
         _createLowerLayer.call(this);
@@ -40,36 +113,73 @@
         if (!name) {
             return;
         }
-        const sprite = new Sprite(ImageManager.loadParallax(name));
-        sprite.blendMode = PIXI.BLEND_MODES.MULTIPLY;
-        sprite._rmmzVar = Number(meta()["lightmap-var"]) || 0;
-        sprite._rmmzLevel = sprite._rmmzVar ? $gameVariables.value(sprite._rmmzVar).clamp(0, 255) : 255;
-        sprite.opacity = sprite._rmmzLevel;
-        this._rmmzLight = sprite;
-        this._baseSprite.addChild(sprite);
+        // The layer is drawn off screen (baked picture, then moving lights added
+        // to it) and the result is multiplied over the map.
+        const layer = new PIXI.Container();
+        const filter = new PIXI.filters.AlphaFilter();
+        filter.blendMode = PIXI.BLEND_MODES.MULTIPLY;
+        layer.filters = [filter];
+        layer.filterArea = new PIXI.Rectangle(0, 0, Graphics.width, Graphics.height);
+        layer._filter = filter;
+        layer._baked = new Sprite(ImageManager.loadParallax(name));
+        layer.addChild(layer._baked);
+        layer._var = Number(meta()["lightmap-var"]) || 0;
+        layer._level = layer._var ? $gameVariables.value(layer._var).clamp(0, 255) : 255;
+        filter.alpha = layer._level / 255;
+
+        layer._eventGlows = [];
+        for (const event of $gameMap.events()) {
+            const data = event.event();
+            if (data && data.meta && data.meta.light) {
+                const sprite = makeGlow(parseLight(data.meta.light));
+                sprite._event = event;
+                layer._eventGlows.push(sprite);
+                layer.addChild(sprite);
+            }
+        }
+        if (meta()["light-player"]) {
+            layer._playerGlow = makeGlow(parseLight(meta()["light-player"]));
+            layer._playerSwitch = Number(meta()["light-player-switch"]) || 0;
+            layer.addChild(layer._playerGlow);
+        }
+        this._rmmzLight = layer;
+        this._baseSprite.addChild(layer);
     };
 
     const _update = Spriteset_Map.prototype.update;
     Spriteset_Map.prototype.update = function() {
         _update.call(this);
-        const sprite = this._rmmzLight;
-        if (!sprite) {
+        const layer = this._rmmzLight;
+        if (!layer) {
             return;
         }
-        const bitmap = sprite.bitmap;
+        const tw = $gameMap.tileWidth();
+        const th = $gameMap.tileHeight();
+        const baked = layer._baked;
+        const bitmap = baked.bitmap;
         if (bitmap && bitmap.isReady() && bitmap.width > 0) {
-            sprite.scale.x = ($gameMap.width() * $gameMap.tileWidth()) / bitmap.width;
-            sprite.scale.y = ($gameMap.height() * $gameMap.tileHeight()) / bitmap.height;
+            baked.scale.x = ($gameMap.width() * tw) / bitmap.width;
+            baked.scale.y = ($gameMap.height() * th) / bitmap.height;
         }
-        sprite.x = -Math.round($gameMap.displayX() * $gameMap.tileWidth());
-        sprite.y = -Math.round($gameMap.displayY() * $gameMap.tileHeight());
-        if (sprite._rmmzVar) {
-            const target = $gameVariables.value(sprite._rmmzVar).clamp(0, 255);
-            if (sprite._rmmzLevel !== target) {
-                const step = 4;
-                sprite._rmmzLevel += (target - sprite._rmmzLevel).clamp(-step, step);
-                sprite.opacity = sprite._rmmzLevel;
+        baked.x = -Math.round($gameMap.displayX() * tw);
+        baked.y = -Math.round($gameMap.displayY() * th);
+        // nothing is drawn until the picture has loaded: an empty layer would black out the map
+        layer.visible = !!(bitmap && bitmap.isReady() && bitmap.width > 0);
+        if (layer._var) {
+            const target = $gameVariables.value(layer._var).clamp(0, 255);
+            if (layer._level !== target) {
+                layer._level += (target - layer._level).clamp(-4, 4);
+                layer._filter.alpha = layer._level / 255;
             }
+        }
+        for (const sprite of layer._eventGlows) {
+            const event = sprite._event;
+            const on = !event._erased && event._pageIndex >= 0 && !event.isTransparent();
+            placeGlow(sprite, event.screenX(), event.screenY() - th / 2, on);
+        }
+        if (layer._playerGlow) {
+            const on = !layer._playerSwitch || $gameSwitches.value(layer._playerSwitch);
+            placeGlow(layer._playerGlow, $gamePlayer.screenX(), $gamePlayer.screenY() - th / 2, on);
         }
     };
 })();

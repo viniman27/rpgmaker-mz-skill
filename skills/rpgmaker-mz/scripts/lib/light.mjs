@@ -38,6 +38,11 @@ export function lightGrid(map, extraBlock = null) {
   return grid;
 }
 
+/** A light colour (preset name or [r, g, b]) as #rrggbb, for the plugin's note tags. */
+export function lightHex(value, what = "light colour") {
+  return "#" + color(value ?? "warm", what, PRESETS).map(n => Math.round(n).toString(16).padStart(2, "0")).join("");
+}
+
 /**
  * spec: { ambient, lights: [{ x, y, radius, color, intensity, cone? }] }
  * x, y are tile coordinates of the source (a whole number is the centre of that tile).

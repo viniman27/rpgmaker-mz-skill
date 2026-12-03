@@ -13,7 +13,7 @@ import { page, route, EventBuilder } from "./builder.mjs";
 import { pngSize } from "./png.mjs";
 import { TilesetArt, characterInfo } from "./render.mjs";
 import { Image } from "./png.mjs";
-import { bakeLight, LIGHT_PLUGIN } from "./light.mjs";
+import { bakeLight, lightHex, LIGHT_PLUGIN } from "./light.mjs";
 
 const LAYERS = { ground: 0, overlay: 1, object: 2, upper: 2, top: 3, object2: 3 };
 const BLEND = { normal: 0, add: 1, additive: 1, multiply: 2, screen: 3 };
@@ -594,12 +594,14 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
           : {}),
       })],
     };
-    decor.push({ id: addEvent(map, ev), name: ev.name, x: d.x, y: d.y });
     if (d.light) {
       const l = typeof d.light === "object" ? d.light : { color: d.light === true ? "warm" : d.light };
       const at = Array.isArray(d.center) ? d.center : [d.x, d.y];
-      decorLights.push({ x: at[0] + (l.dx || 0), y: at[1] + (l.dy || 0), radius: l.radius, color: l.color, intensity: l.intensity });
+      // a flame: most of it is baked (walls stop it), a small live glow on the event flickers on top
+      if (l.flicker) ev.note += ` <light:${Math.round((l.radius || 4) * 0.55 * 10) / 10},${lightHex(l.color, `decor "${d.name || ev.name}" light.color`)},flicker>`;
+      decorLights.push({ x: at[0] + (l.dx || 0), y: at[1] + (l.dy || 0), radius: l.radius, color: l.color, intensity: (l.intensity ?? 1) * (l.flicker ? 0.8 : 1) });
     }
+    decor.push({ id: addEvent(map, ev), name: ev.name, x: d.x, y: d.y });
     // A solid object should block. Events alone do not guarantee it: pixel-movement
     // plugins give them a collider smaller than the tile, and big objects cover several
     // tiles. An invisible blocked tile under the footprint works everywhere.
@@ -670,7 +672,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     warnings.push(`"offset" is written to the event notes, but the game only applies it with the helper plugin: rmmz plugin helper ${OFFSET_PLUGIN}. Until then those objects sit on the grid.`);
   }
   // ---- baked light ---------------------------------------------------------
-  map.note = String(map.note || "").replace(/\s*<lightmap(-var)?:[^>]*>/g, "");
+  map.note = String(map.note || "").replace(/\s*<(lightmap(-var)?|light-player(-switch)?):[^>]*>/g, "");
   let lightInfo = null;
   if (bp.light || decorLights.length) {
     const spec = bp.light || {};
@@ -685,6 +687,17 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
       if (variable < 1) throw new RmmzError(`light.variable: there is no variable named ${JSON.stringify(spec.variable)}.`);
     }
     map.note = (map.note ? map.note + " " : "") + `<lightmap:${name}>` + (variable ? ` <lightmap-var:${variable}>` : "");
+    if (spec.player) {
+      const p = typeof spec.player === "object" ? spec.player : { radius: spec.player === true ? 3 : Number(spec.player) };
+      if (!(p.radius > 0)) throw new RmmzError("light.player: give a radius in tiles, or { radius, color, switch }.");
+      map.note += ` <light-player:${p.radius},${lightHex(p.color, "light.player.color")}>`;
+      if (p.switch !== undefined) {
+        const sw = /^\d+$/.test(String(p.switch)) ? Number(p.switch) : project.system.switches.findIndex(n => n === p.switch);
+        if (sw < 1) throw new RmmzError(`light.player.switch: there is no switch named ${JSON.stringify(p.switch)}.`);
+        map.note += ` <light-player-switch:${sw}>`;
+      }
+      notes.push(`light: the player carries a light of ${p.radius} tile(s)${p.switch !== undefined ? " while that switch is ON" : ""}; it shows in the game, not in the static render.`);
+    }
     lightInfo = { name, lights: baked.lights, litShare: baked.litShare, variable };
     notes.push(`light: ${baked.lights} source(s) baked into img/parallaxes/${name}.png, ambient [${baked.ambient.join(",")}]; ${Math.round(baked.litShare * 100)}% of the open area receives light.${variable ? ` Strength follows variable #${variable} (0-255).` : ""}`);
     if (!lights.length) warnings.push("light: no sources, so the map is only darkened evenly. Add \"lights\" or put \"light\" on lamp decorations.");
@@ -853,7 +866,8 @@ export function reachability(project, mapId, { from, runtime } = {}) {
     if (!interactive || p.trigger >= 3) continue; // decoration, autorun and parallel need no access
     const isSolid = solid.has(`${ev.x},${ev.y}`);
     let ok;
-    if (isSolid) {
+    if (isSolid || p.priorityType === 1) {
+      // Same-as-characters events (through or not) are triggered by facing them:
       // talk to it from an adjacent reachable tile, or across a counter tile
       const counter = (x, y) => inBounds(map, x, y) && [3, 2, 1, 0].some(z => (flags[getTile(map, x, y, z)] | 0) & 0x80);
       ok = STEP.some(([dx, dy]) => reached(ev.x + dx, ev.y + dy) || (counter(ev.x + dx, ev.y + dy) && reached(ev.x + 2 * dx, ev.y + 2 * dy)));

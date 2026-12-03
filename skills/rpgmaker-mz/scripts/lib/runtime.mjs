@@ -175,9 +175,11 @@ const MSG_STATE = `(() => {
   const s = SceneManager._scene;
   const mw = s && s._messageWindow;
   const cw = mw && mw._choiceListWindow;
+  // what the player reads: \V[n], \N[n], \P[n] and \G replaced by their values
+  const expand = t => { try { return mw && t ? mw.convertEscapeCharacters(String(t)) : t; } catch (e) { return t; } };
   return JSON.stringify({
-    busy: m.isBusy(), choice: m.isChoice(), text: m.allText(), speaker: m.speakerName ? m.speakerName() : "",
-    choices: m.isChoice() ? m.choices() : null, number: m.isNumberInput(), item: m.isItemChoice(),
+    busy: m.isBusy(), choice: m.isChoice(), text: expand(m.allText()), speaker: expand(m.speakerName ? m.speakerName() : ""),
+    choices: m.isChoice() ? m.choices().map(expand) : null, number: m.isNumberInput(), item: m.isItemChoice(),
     choiceReady: !!(cw && cw.isOpen() && cw.active), paused: !!(mw && mw.pause),
     running: $gameMap.isEventRunning(), scene: s ? s.constructor.name : null, mapId: $gameMap.mapId(),
     transferring: $gamePlayer.isTransferring(),
@@ -516,6 +518,13 @@ export async function runScript(session, steps, { baseDir = "." } = {}) {
         await session.waitFrames(step.wait);
       } else if (kind === "screenshot") {
         entry.file = await session.screenshot(path.resolve(baseDir, step.screenshot));
+      } else if (kind === "wholeMap") {
+        const shot = await screenshotWholeMap(session, path.resolve(baseDir, step.wholeMap));
+        entry.file = shot.file;
+        entry.result = `${shot.width}x${shot.height}px`;
+      } else if (kind === "ui") {
+        const shots = await uiGallery(session, path.resolve(baseDir, step.ui), { troop: step.troop, scenes: step.scenes });
+        entry.result = `${shots.filter(s => !s.skipped).length} picture(s)${shots.some(s => s.skipped) ? ", skipped: " + shots.filter(s => s.skipped).map(s => s.name).join(", ") : ""}`;
       } else if (kind === "eval") {
         entry.result = await session.eval(step.eval);
       } else if (kind === "expect") {
@@ -528,7 +537,7 @@ export async function runScript(session, steps, { baseDir = "." } = {}) {
         }
         if ("text" in step.expect || "noText" in step.expect) spoken = "";
       } else {
-        throw new RmmzError(`Unknown step ${JSON.stringify(step)}. Use transfer, set, interact, talk, commonEvent, walk, battle, saveLoad, scene, show, press, wait, advance, expect, screenshot or eval.`);
+        throw new RmmzError(`Unknown step ${JSON.stringify(step)}. Use transfer, set, interact, talk, commonEvent, walk, battle, saveLoad, scene, show, press, wait, advance, expect, screenshot, wholeMap, ui or eval.`);
       }
       entry.ok = !entry.failed;
     } catch (e) {
