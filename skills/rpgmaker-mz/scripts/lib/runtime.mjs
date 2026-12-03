@@ -2,6 +2,7 @@
 // to collision), scripted interaction with assertions, and text measured with the
 // project's own font and message window.
 
+import fs from "node:fs";
 import path from "node:path";
 import { RmmzError } from "./project.mjs";
 
@@ -505,6 +506,10 @@ export async function runScript(session, steps, { baseDir = "." } = {}) {
           entry.failed = [`battle outcome: expected ${step.expect}, got ${entry.result.outcome}`];
           failed++;
         }
+      } else if (kind === "scene") {
+        entry.result = await openScene(session, step.scene, step);
+      } else if (kind === "show") {
+        await showMessage(session, step.show);
       } else if (kind === "press") {
         await session.press(step.press);
       } else if (kind === "wait") {
@@ -523,7 +528,7 @@ export async function runScript(session, steps, { baseDir = "." } = {}) {
         }
         if ("text" in step.expect || "noText" in step.expect) spoken = "";
       } else {
-        throw new RmmzError(`Unknown step ${JSON.stringify(step)}. Use transfer, set, interact, talk, commonEvent, walk, battle, saveLoad, press, wait, advance, expect, screenshot or eval.`);
+        throw new RmmzError(`Unknown step ${JSON.stringify(step)}. Use transfer, set, interact, talk, commonEvent, walk, battle, saveLoad, scene, show, press, wait, advance, expect, screenshot or eval.`);
       }
       entry.ok = !entry.failed;
     } catch (e) {
@@ -538,6 +543,142 @@ export async function runScript(session, steps, { baseDir = "." } = {}) {
   }
   session.context = null;
   return { steps: results, failed, completed: results.length === steps.length };
+}
+
+// ---- interface: opening scenes and taking their pictures ---------------------------
+
+const SCENES = {
+  map: null, menu: "Scene_Menu", item: "Scene_Item", skill: "Scene_Skill", equip: "Scene_Equip", status: "Scene_Status",
+  options: "Scene_Options", save: "Scene_Save", load: "Scene_Load", gameEnd: "Scene_GameEnd", shop: "Scene_Shop",
+  name: "Scene_Name", title: "Scene_Title", gameover: "Scene_Gameover", battle: "Scene_Battle",
+};
+
+/**
+ * Open a scene the way the game would and wait until it is drawn. name: a key of
+ * SCENES or any Scene_* class name (a plugin's own scene). "map" closes everything
+ * back to the map. opts: { troop, goods, actor }.
+ */
+export async function openScene(session, name, opts = {}) {
+  const cls = name in SCENES ? SCENES[name] : name;
+  if (cls && !/^[A-Za-z_$][\w$]*$/.test(cls)) throw new RmmzError(`scene: ${JSON.stringify(name)} is not a scene name.`);
+  const r = await session.eval(`(() => {
+    const cls = ${JSON.stringify(cls)};
+    const o = ${JSON.stringify({ troop: opts.troop || 1, goods: opts.goods || null, actor: opts.actor || 0 })};
+    if (!cls) {
+      // leaving a battle pops the scene stack: emptying it first would end the game
+      if (SceneManager._scene instanceof Scene_Battle) BattleManager.abort();
+      else if (!(SceneManager._scene instanceof Scene_Map)) { SceneManager.goto(Scene_Map); SceneManager._stack.length = 0; }
+      return "Scene_Map";
+    }
+    const ctor = window[cls] || (0, eval)("typeof " + cls + " !== 'undefined' ? " + cls + " : null");
+    if (typeof ctor !== "function") return "missing";
+    const actor = (o.actor && $gameActors.actor(o.actor)) || $gameParty.members()[0];
+    if (actor && ["Scene_Skill", "Scene_Equip", "Scene_Status", "Scene_Name"].includes(cls)) $gameParty.setMenuActor(actor);
+    if (cls === "Scene_Battle") {
+      if (!$dataTroops[o.troop]) return "no troop";
+      BattleManager.setup(o.troop, true, true);
+      BattleManager.setEventCallback(() => {});
+      SceneManager.push(Scene_Battle);
+    } else if (cls === "Scene_Shop") {
+      const goods = o.goods || $dataItems.filter(i => i && i.name).slice(0, 5).map(i => [0, i.id, 0, 0])
+        .concat($dataWeapons.filter(i => i && i.name).slice(0, 2).map(i => [1, i.id, 0, 0]));
+      SceneManager.push(Scene_Shop);
+      SceneManager.prepareNextScene(goods, false);
+    } else if (cls === "Scene_Name") {
+      SceneManager.push(Scene_Name);
+      SceneManager.prepareNextScene(actor.actorId(), 8);
+    } else if (cls === "Scene_Title" || cls === "Scene_Gameover") {
+      SceneManager.goto(ctor);
+    } else SceneManager.push(ctor);
+    return cls;
+  })()`, { awaitPromise: false });
+  if (r === "missing") throw new RmmzError(`scene: there is no ${cls} in this game. Built in: ${Object.keys(SCENES).join(", ")}; or the class name of a plugin's scene.`);
+  if (r === "no troop") throw new RmmzError(`scene: troop #${opts.troop || 1} does not exist.`);
+  await session.waitFor(st => st.scene === r && st.active, `the ${r} scene`, 20000);
+  // fades, window open animations and, in battle, the start messages
+  if (r === "Scene_Battle") {
+    const limit = Date.now() + 15000;
+    while (Date.now() < limit) {
+      const s = await session.eval(`(() => { const s = SceneManager._scene; return s._partyCommandWindow && s._partyCommandWindow.active ? "ready" : ($gameMessage.isBusy() ? "busy" : "wait"); })()`, { awaitPromise: false });
+      if (s === "ready") break;
+      if (s === "busy") await session.press("ok");
+      await session.waitFrames(10);
+    }
+  }
+  await session.waitFrames(r === "Scene_Title" ? 90 : 45);
+  return r;
+}
+
+/** Put a message (and optionally choices) on screen and leave it there, for a picture. */
+export async function showMessage(session, spec) {
+  const m = typeof spec === "string" ? { text: spec } : spec || {};
+  await session.eval(`(() => {
+    const m = ${JSON.stringify({ text: m.text || "", name: m.name || "", face: m.face || null, choices: m.choices || null, position: m.position ?? 2, background: m.background ?? 0 })};
+    $gameMessage.clear();
+    if (m.face) $gameMessage.setFaceImage(m.face[0], m.face[1] || 0);
+    $gameMessage.setSpeakerName(m.name);
+    $gameMessage.setBackground(m.background);
+    $gameMessage.setPositionType(m.position);
+    $gameMessage.add(m.text);
+    if (m.choices) { $gameMessage.setChoices(m.choices, 0, -1); $gameMessage.setChoiceCallback(() => {}); }
+    return true;
+  })()`, { awaitPromise: false });
+  const limit = Date.now() + 8000;
+  while (Date.now() < limit) {
+    const done = await session.eval(`(() => { const w = SceneManager._scene._messageWindow; if (!w) return true; if (w._textState) { w._showFast = true; return false; } return w.isOpen(); })()`, { awaitPromise: false });
+    if (done) break;
+    await session.waitFrames(5);
+  }
+  await session.waitFrames(20);
+}
+
+/**
+ * Pictures of every standard screen of the game, to judge the interface as a whole.
+ * Returns [{ name, file, scene } | { name, skipped }].
+ */
+export async function uiGallery(session, dir, opts = {}) {
+  fs.mkdirSync(dir, { recursive: true });
+  const shots = [];
+  const errorsBefore = () => session.errors.length;
+  const take = async (name, fn) => {
+    const before = errorsBefore();
+    try {
+      const scene = await fn();
+      const file = await session.screenshot(path.join(dir, name + ".png"));
+      shots.push({ name, file, scene: scene || "Scene_Map", ...(session.errors.length > before ? { errors: session.errors.length - before } : {}) });
+    } catch (e) {
+      shots.push({ name, skipped: String(e.message || e).split("\n")[0] });
+    }
+  };
+  const back = () => openScene(session, "map").catch(() => {});
+  const sample = opts.text || "The quick brown fox jumps over the lazy dog.\nSecond line, with \\C[2]colour\\C[0] and \\I[84] an icon.\nThird line: 0123456789 ÁÉÍÓÚ ãõç.\nFourth line, the last that fits.";
+  const speaker = await session.eval("$gameParty.members()[0] ? $gameParty.members()[0].name() : 'Name'", { awaitPromise: false });
+
+  await take("01-map", async () => { await session.waitFrames(30); });
+  await take("02-message", async () => { await showMessage(session, { text: sample, name: speaker }); });
+  await session.press("ok");
+  await session.waitFrames(40);
+  await take("03-choices", async () => { await showMessage(session, { text: "A question with three answers?", name: speaker, choices: ["The first answer", "A second, longer answer", "No"] }); await session.waitFrames(20); });
+  await session.press("ok");
+  await session.waitFrames(30);
+  await session.eval("$gameMessage.clear(); true", { awaitPromise: false });
+  for (const [file, scene] of [["04-menu", "menu"], ["05-items", "item"], ["06-skills", "skill"], ["07-equip", "equip"], ["08-status", "status"], ["09-options", "options"], ["10-save", "save"], ["11-shop", "shop"]]) {
+    await take(file, () => openScene(session, scene));
+    await back();
+    await session.waitFor(st => st.scene === "Scene_Map" && st.active, "the map", 15000).catch(() => {});
+    await session.waitFrames(15);
+  }
+  for (const extra of opts.scenes || []) {
+    await take("x-" + extra, () => openScene(session, extra));
+    await back();
+    await session.waitFor(st => st.scene === "Scene_Map" && st.active, "the map", 15000).catch(() => {});
+  }
+  await take("12-battle", () => openScene(session, "battle", { troop: opts.troop || 1 }));
+  await back();
+  await session.waitFor(st => st.scene === "Scene_Map" && st.active, "the map", 20000).catch(() => {});
+  await take("13-gameover", () => openScene(session, "gameover"));
+  await take("14-title", () => openScene(session, "title"));
+  return shots;
 }
 
 // ---- whole-map screenshot ---------------------------------------------------------

@@ -170,6 +170,8 @@ PASS
 | `{ "battle": troopId, "expect": "win" }` | Fight that troop with every actor on auto-battle. Reports the outcome (win, escape, lose, game over), the number of turns and the party's HP afterwards; `expect` makes it an assertion. `"canEscape": true`, `"maxTurns"`, `"timeout"` (seconds) |
 | `{ "saveLoad": 1 }` | Save to that slot and load it back through the game's own save code, then continue. State that does not survive (plugin data kept outside the saved objects, class instances that cannot be restored) shows up in the `expect` that follows |
 | `{ "walk": [x, y] }` | Walk to that tile along a route found with the game's own collision (pixel steps under a pixel-movement plugin). Fails when there is no route. Touch events on the way trigger for real and are played out |
+| `{ "scene": "menu" }` | Open a screen and wait until it is drawn: `map` (close everything), `menu`, `item`, `skill`, `equip`, `status`, `options`, `save`, `load`, `shop`, `name`, `battle` (`"troop": id`), `gameover`, `title`, or any `Scene_*` class name. Then `press` keys in it, `screenshot` it, `expect` `{ "scene": ... }` |
+| `{ "show": { "text": "...", "name": "...", "choices": [...] } }` | Put a message on screen and leave it there (for a picture); a `press` `ok` dismisses it |
 | `{ "press": "ok" }` | One short key tap (about 3 frames): ok, cancel, shift, up, down, left, right, pageup, pagedown. A direction tap moves one step, which is a few pixels under pixel movement; use `walk` / `interact` to get somewhere |
 | `{ "advance": true, "choices": [...] }` | Play out whatever is currently running |
 | `{ "wait": frames }` | Let the game run |
@@ -219,6 +221,14 @@ and stitches one picture of the entire map with the player, the map-name banner 
 touch menu button hidden. Unlike `rmmz map render`, it shows screen tint, weather,
 additive glows, pictures and anything a plugin draws: it is the picture to judge a
 finished map by, and the one to show the user.
+
+## Every screen of the interface
+
+`rmmz playtest --ui shots/ [--map id] [--troop id] [--scenes Scene_A,Scene_B]` saves one
+picture per standard screen: map, message, choices, menu, items, skills, equipment,
+status, options, save, shop, battle, game over and title, plus a plugin's own scenes.
+Use it before and after any change to windows, fonts, colours or menus
+(`interface.md`).
 
 ## Measuring text: `rmmz text check`
 

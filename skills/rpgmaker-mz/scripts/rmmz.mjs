@@ -1177,6 +1177,53 @@ commands.balance = async (project, { flags }) => {
     out("Arithmetic from the damage formulas at these levels: no states, buffs, elements, misses, criticals, healing or enemy AI conditions. Use it to spot numbers that are plainly off (never, one-round, loses the exchange), then confirm in the engine: rmmz playtest --battle <troop> --runs 10 [--level N]. Options: --level N, --party 1,2,3, --troop 4,5, --detail.");
 };
 
+commands.flow = async (project, { pos, flags }) => {
+    const flow = await import("./lib/flow.mjs");
+    let where;
+    if (pos[0] === "ce") where = { commonEventId: int(need(pos[1], "common event id"), "common event id") };
+    else if (pos[0] === "troop") where = { troopId: int(need(pos[1], "troop id"), "troop id"), page: flags.page ? int(flags.page, "--page") : undefined };
+    else where = { mapId: int(need(pos[0], "map id (or: ce <id>, troop <id>)"), "map id"), eventId: int(need(pos[1], "event id"), "event id"), page: flags.page ? int(flags.page, "--page") : undefined };
+    const got = flow.flowSections(project, where);
+    if (!got) throw new RmmzError("That event, common event or troop does not exist.");
+    if (!got.sections.length) throw new RmmzError("That page does not exist.");
+    const format = flags.format || (flags.out ? (/\.(mmd|mermaid|md)$/i.test(flags.out) ? "mermaid" : "html") : "text");
+    const parsed = got.sections.map(s => ({ ...s, seq: flow.parseFlow(s.list, project) }));
+    const stats = parsed.map(s => ({ title: s.title, ...flow.flowStats(s.seq) }));
+    let text;
+    if (format === "html") text = flow.flowHtml(got.title, got.sections, project);
+    else if (format === "mermaid") text = parsed.map(s => `%% ${s.title}${s.subtitle ? " - " + s.subtitle : ""}\n` + flow.flowMermaid(s.seq, s.title)).join("\n\n");
+    else if (format === "text") text = parsed.map(s => `${s.title}${s.subtitle ? "  (" + s.subtitle + ")" : ""}\n` + (flow.flowOutline(s.seq, "  ") || "  (no commands)")).join("\n\n");
+    else throw new RmmzError("--format is html, mermaid or text.");
+    if (flags.out) fs.writeFileSync(path.resolve(flags.out), text, "utf8");
+    if (flags.json) return { title: got.title, format, file: flags.out || null, stats, ...(flags.out ? {} : { text }) };
+    if (!flags.out) out(got.title + "\n" + text);
+    else {
+      out(`${flags.out}: ${got.title} as ${format === "html" ? "a flow diagram (open it in a browser)" : format}.`);
+      for (const s of stats) out(`  ${s.title}: ${s.messages} message(s), ${s.choices} choice(s), ${s.conditions} condition(s)${s.battles ? `, ${s.battles} battle(s)` : ""}, ${s.endings} explicit ending(s), nesting ${s.depth}`);
+    }
+};
+
+commands.stages = async (project, { pos, flags }) => {
+    const { stateUsage } = await import("./lib/flow.mjs");
+    const kind = normalizeKind(need(pos[0], "variable or switch"));
+    if (kind !== "variable" && kind !== "switch") throw new RmmzError("rmmz stages variable <id> | rmmz stages switch <id>");
+    const r = stateUsage(project, kind, int(need(pos[1], "id"), "id"));
+    if (flags.json) return r;
+    out(`${project.label(kind, r.id)}: every place that sets or tests it, by value.`);
+    for (const st of r.stages) {
+      out(`\n  ${kind === "switch" ? (st.value ? "ON" : "OFF") : st.value}`);
+      for (const x of st.set) out(`    set   ${x.how.padEnd(22)} ${x.where}`);
+      for (const x of st.test) out(`    test  ${x.how.padEnd(22)} ${x.where}`);
+    }
+    if (r.loose.length) {
+      out("\n  not tied to one value");
+      for (const x of r.loose) out(`    ${x.role.padEnd(5)} ${x.how.padEnd(22)} ${x.where}`);
+    }
+    if (!r.stages.length && !r.loose.length) out("  Nothing in maps, common events or troops uses it (plugins and scripts are not searched: rmmz refs).");
+    for (const p of r.problems) out(`\nWARNING ${p}`);
+    out("\nSee one of these events as a diagram: rmmz flow <mapId> <eventId> --out flow.html");
+};
+
 commands.notes = async (project, { pos, flags }) => {
     const { noteInventory } = await import("./lib/analysis.mjs");
     const inv = noteInventory(project);
@@ -1640,6 +1687,8 @@ commands.playtest = async (project, { flags }) => {
     settle: flags.settle ? int(flags.settle, "--settle") : undefined,
     eval: flags["eval-file"] ? fs.readFileSync(flags["eval-file"], "utf8") : flags.eval,
     screenshot: flags.screenshot, shotsDir: flags.shots, allowSave: !!flags["allow-save"], wholeMap: flags["whole-map"],
+    ui: flags.ui ? path.resolve(String(flags.ui)) : undefined, uiTroop: flags.troop ? int(flags.troop, "--troop") : undefined,
+    uiScenes: flags.scenes ? String(flags.scenes).split(",").map(s => s.trim()).filter(Boolean) : undefined,
   };
   for (const k of Object.keys(opts)) if (opts[k] === undefined) delete opts[k];
   if (flags.script || flags.battle) {
@@ -1715,6 +1764,11 @@ commands.playtest = async (project, { flags }) => {
   for (const w of report.warnings) out(`WARN  [${w.type}]${w.context ? ` (${w.context})` : ""} ${w.message}`);
   if (report.result !== undefined) out(`Result: ${typeof report.result === "string" ? report.result : JSON.stringify(report.result, null, 2)}`);
   if (report.screenshot) out(`Screenshot: ${report.screenshot}`);
+  if (report.ui) {
+    out(`Interface pictures in ${flags.ui}:`);
+    for (const s of report.ui) out(s.skipped ? `  ${s.name}: SKIPPED ${s.skipped}` : `  ${s.name}.png  ${s.scene}${s.errors ? `  (${s.errors} error(s) while it was open)` : ""}`);
+    out("  Look at each one: text cut off or overflowing, windows overlapping, unreadable colours, leftovers of the default look.");
+  }
   if (report.wholeMap) out(`Whole map: ${report.wholeMap.file} (${report.wholeMap.width}x${report.wholeMap.height}px, stitched from ${report.wholeMap.screens} screen(s), player hidden)`);
   if (report.savesBlocked) out(`Note: ${report.savesBlocked} save/config write(s) went to memory, not to disk. Pass --allow-save to let the game write real save files.`);
   out(report.ok ? "PASS: no errors." : `FAIL: ${report.errors.length} error(s).`);
@@ -1855,6 +1909,9 @@ Inspect
   refs <kind> <id> | refs asset <folder/name> | refs plugin <name> [command]
   world                                  map connection graph: unreachable maps, dead ends, one-way and broken links
   world build <plan.json> [--render dir] build several blueprints and connect their doors in pairs (references/map-recipes.md)
+  flow <mapId> <eventId> [--page n] [--out f.html|f.mmd]   an event as a flow diagram: messages, choices, conditions, effects, endings
+  flow ce <id> | flow troop <id>         the same for a common event or a troop's battle events (no --out: an outline in text)
+  stages variable|switch <id>            every place that sets or tests it, by value: the stages of a quest and who moves them
   notes [key]                            notetags in use (per-entry plugin configuration), or every use of one
   deploy-check                           leftovers, debug settings, unlisted maps, missing/unused assets before shipping
   tileset used <id> [--out f.png]        which tiles the project's maps already use (its own vocabulary)
@@ -1897,6 +1954,7 @@ Test
   playtest [--new-game] [--map id[,x,y]] [--tour [--maps 1,2,3] [--shots dir]] [--common-event id]
            [--advance] [--wait frames] [--eval js | --eval-file f] [--screenshot file.png]
            [--whole-map file.png]         in-game picture of the entire map (with --map), player hidden
+           [--ui dir] [--troop id] [--scenes Scene_A,Scene_B]   pictures of every standard screen (map, message, choices, menus, shop, battle, game over, title)
            [--runner auto|nwjs|browser] [--nwjs path] [--browser path] [--headed] [--timeout sec]
            [--allow-save]                 (by default the game cannot write save files during a playtest)
   playtest --script steps.json           scripted run: transfer, set state, interact with events, choose, walk, battle, saveLoad, expect

@@ -144,7 +144,10 @@ export default async ({ project, addEvent, list, insert, cond, ops, log }) => {
 The builder covers messages, choices, branches, loops, switches and variables, items and
 gold, transfers, movement routes, pictures, audio, battles, shops, actors, scripts and
 plugin commands. `references/event-scripting.md` has the whole API and the list-surgery
-helpers (`insert`, `append`, `remove`, `replace`, `setList`). For a command the builder
+helpers (`insert`, `append`, `remove`, `replace`, `setList`). To read a dialogue with
+choices or a nested event, `rmmz flow <mapId> <eventId>` prints it as an outline and
+`--out flow.html` draws it as a flow diagram; `rmmz stages variable <id>` shows a quest
+variable across every event that sets or tests it. For a command the builder
 has no method for, pass raw commands with `.raw([...])` using the layouts in
 `references/event-commands.md`.
 
@@ -224,6 +227,11 @@ Read `references/plugin-development.md` before writing plugin code. It covers th
 annotation grammar, aliasing, where to hook each kind of behaviour, save-data rules,
 notetags, new scenes and windows, and the differences from MV that trip up ported code.
 
+For the interface (window look, a HUD, the main menu, the title screen, the message
+window, a screen of your own) read `references/interface.md`, and take
+`rmmz playtest --ui <dir>` before and after: it saves a picture of every standard
+screen, and a change to windows or fonts shows on all of them.
+
 ## Testing
 
 `rmmz playtest` boots the game and reports what a tester would hit: crashes, the
@@ -276,6 +284,7 @@ report the findings, and delete nothing without asking.
 | `references/systems.md` | Clock and day/night, scheduled NPCs, timed actions, on-map enemies, limited stock, quest state, battle balance |
 | `references/maps-and-tiles.md` | Tile ids, layers, autotiles, passability flags, regions, creating and resizing maps |
 | `references/plugin-development.md` | Writing or porting a plugin |
+| `references/interface.md` | Changing the look of windows, HUD, main menu, title, message window, custom screens; pictures of every screen |
 | `references/playtest.md` | `rmmz trace` and `rmmz playtest`: options, runners, scripted assertions, what to do when the game cannot run |
 | `references/validation-codes.md` | What each `rmmz validate` / `plugin lint` code means and how to fix it |
 

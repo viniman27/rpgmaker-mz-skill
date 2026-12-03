@@ -23,6 +23,7 @@ export with an API object, then validates and saves whatever changed.
 - [Events and pages](#events-and-pages)
 - [Editing existing lists](#editing-existing-lists)
 - [Database and names](#database-and-names-from-a-script)
+- [Seeing an event as a diagram](#seeing-an-event-as-a-diagram)
 - [Recipes](#recipes)
 
 ## The API object
@@ -314,6 +315,23 @@ setList({ commonEventId: ce }, b => b.variable(30, "+=", 1));
 ```
 `dbAdd` uses the editor's blank template, or clones `from`. Classes, animations and
 tilesets have no blank template: clone one.
+
+## Seeing an event as a diagram
+
+```
+rmmz flow <mapId> <eventId> [--page n]          outline in text: who says what, each choice and condition, effects, endings
+rmmz flow <mapId> <eventId> --out flow.html     the same as a flow diagram, one section per page (open in a browser)
+rmmz flow ce <id> --out flow.mmd                Mermaid text, for a document
+rmmz stages variable <id>                       every place that sets or tests it, grouped by value
+rmmz stages switch <id>
+```
+
+`flow` is for dialogue with choices and for events with nested conditions: the outline
+is what to read before editing a branch, the diagram is what to show the author.
+`stages` is the view across events: for a quest variable it lists each value, who moves
+the quest there and which pages or branches react, and warns about a value that is
+tested but never set (unreachable content) or set but never tested. Write a quest's
+stages down from this before adding one, and run it again afterwards.
 
 ## Recipes
 

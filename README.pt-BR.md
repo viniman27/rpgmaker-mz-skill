@@ -107,6 +107,12 @@ projetos e conversas em português.
   `playtest --battle <tropa> --runs N` mede o mesmo no motor.
 - Padrões testados para relógio, agenda de NPCs, inimigos visíveis, estoque e missões
   (`references/systems.md`).
+- `rmmz flow`: um evento como diagrama de fluxo (HTML, Mermaid ou roteiro em texto) com
+  falas, escolhas, condições, efeitos e finais; `rmmz stages variable <id>`: uma variável
+  de missão em todos os eventos que a alteram ou testam.
+- Interface: padrões testados para aparência das janelas, HUD, menu principal, título,
+  janela de mensagem e telas próprias (`references/interface.md`); `rmmz playtest --ui <pasta>`
+  tira uma foto de cada tela padrão.
 - `rmmz deploy-check`: sobras, configurações de desenvolvimento, mapas fora da lista e
   problemas de assets antes de publicar. `rmmz notes`: as notetags em uso.
   `rmmz map register`: adota um arquivo de mapa que o editor não lista.

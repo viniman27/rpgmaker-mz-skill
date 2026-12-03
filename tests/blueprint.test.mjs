@@ -480,3 +480,47 @@ test("baked light: sources, walls that stop them, the picture and the map tag", 
     cleanup(root);
   }
 });
+
+test("flow diagram and stages of a variable", async () => {
+  const root = makeProject();
+  try {
+    const flow = await import("../skills/rpgmaker-mz/scripts/lib/flow.mjs");
+    const { EventBuilder, cond } = await import("../skills/rpgmaker-mz/scripts/lib/builder.mjs");
+    const list = new EventBuilder()
+      .text("Will you help?", { name: "Mira" }).text("Please.", { name: "Mira" })
+      .choices(["Yes", "No"], { 0: c => c.variable(5, "=", 10).text("Thanks."), 1: c => c.text("Oh.").exit() })
+      .if(cond.variable(5, ">=", 10), t => t.battle(1, { canEscape: true, canLose: true, win: w => w.variable(5, "=", 20), lose: l => l.gameOver() }))
+      .loop(l => l.wait(1).breakLoop())
+      .build();
+    const p = new Project(root);
+    const seq = flow.parseFlow(list, p);
+    assert.deepEqual(seq.map(n => n.type), ["say", "branch", "branch", "loop"]);
+    assert.deepEqual(seq[0].lines, ["Will you help?", "", "Please."]);
+    assert.deepEqual(seq[1].options.map(o => [o.label, o.body.map(n => n.type)]), [["Yes", ["act", "say"]], ["No", ["say", "end"]]]);
+    assert.equal(seq[2].kind, "if");
+    assert.deepEqual(seq[2].options[0].body[0].options.map(o => o.label), ["win", "escape", "lose"]);
+    assert.deepEqual(flow.flowStats(seq), { messages: 3, choices: 1, conditions: 1, battles: 1, endings: 2, depth: 2 });
+    assert.match(flow.flowOutline(seq), /CHOICE\n  \[Yes\]\n {6}- .*Variable/);
+    assert.match(flow.flowMermaid(seq), /^flowchart TD\n/);
+    const svg = flow.flowSvg(seq);
+    assert.ok(svg.startsWith("<svg") && svg.includes("Will you help?") && svg.includes('class="label choice"'));
+
+    p.map(1).events[1].pages[0].list = list;
+    p.map(1).events[1].pages[0].conditions.variableValid = true;
+    p.map(1).events[1].pages[0].conditions.variableId = 5;
+    p.map(1).events[1].pages[0].conditions.variableValue = 30;
+    p.markDirty("Map001");
+    p.save({ backup: false });
+    const out = path.join(root, "flow.html");
+    const cli = rmmz(root, "flow", "1", "1", "--out", out);
+    assert.equal(cli.status, 0, cli.stderr);
+    assert.match(fs.readFileSync(out, "utf8"), /<!doctype html>[\s\S]*when: Variable #5[\s\S]*<svg/);
+    assert.match(rmmz(root, "flow", "1", "1", "--page", "1").stdout, /Mira: "Will you help\?/);
+    const st = rmmz(root, "stages", "variable", "5");
+    assert.match(st.stdout, /\n  10\n    set   = 10[\s\S]*test  if >= 10/);
+    assert.match(st.stdout, /WARNING value 30 is tested but nothing sets it/);
+    assert.notEqual(rmmz(root, "flow", "1", "99").status, 0);
+  } finally {
+    cleanup(root);
+  }
+});

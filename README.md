@@ -102,6 +102,12 @@ PASS: no errors.
   `playtest --battle <troop> --runs N` measures the same in the engine.
 - Tested patterns for clocks, schedules, visible enemies, stock and quests
   (`references/systems.md`).
+- `rmmz flow`: an event as a flow diagram (HTML, Mermaid or a text outline) with its
+  messages, choices, conditions, effects and endings; `rmmz stages variable <id>`: a
+  quest variable across every event that sets or tests it.
+- Interface: tested patterns for window look, HUD, main menu, title, message window and
+  custom screens (`references/interface.md`); `rmmz playtest --ui <dir>` takes a picture
+  of every standard screen.
 - `rmmz deploy-check`: leftovers, development settings, unlisted maps and asset problems
   before shipping. `rmmz notes`: the notetags in use. `rmmz map register`: adopt a map file
   the editor does not list.

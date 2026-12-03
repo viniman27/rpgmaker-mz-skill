@@ -576,6 +576,10 @@ export async function runPlaytest(project, opts = {}) {
       await session.waitFrames(5);
     }
     if (opts.screenshot) report.screenshot = await session.screenshot(opts.screenshot).catch(e => (session._problem(session.warnings, "screenshot", e.message), null));
+    if (opts.ui) {
+      const { uiGallery } = await import("./runtime.mjs");
+      report.ui = await uiGallery(session, opts.ui, { troop: opts.uiTroop, scenes: opts.uiScenes }).catch(e => (session._problem(session.warnings, "ui", e.message), null));
+    }
     if (opts.wholeMap) {
       const { screenshotWholeMap } = await import("./runtime.mjs");
       report.wholeMap = await screenshotWholeMap(session, opts.wholeMap).catch(e => (session._problem(session.warnings, "whole-map", e.message), null));
