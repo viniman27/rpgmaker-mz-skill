@@ -21,6 +21,13 @@
  *                               the picture is applied, 0 (off) to 255 (full).
  *                               Changes are eased over about a second, so a
  *                               clock can fade night in and out.
+ *   <lightmap-glow:name>        optional: a second picture that is added on
+ *                               top instead of multiplied: halos around
+ *                               lamps, shafts of light, haze. It follows the
+ *                               same variable.
+ *   <lightmap-shimmer>          optional: the glow picture breathes slowly
+ *   <light-vignette:0.35>       optional: darkens the edges of the screen
+ *                               (0 to 1)
  *   <light-player:3>            optional: the player carries a light with a
  *   <light-player:3,#ffd696>    radius of 3 tiles (and a colour).
  *   <light-player-switch:12>    optional: only while switch 12 is ON
@@ -94,7 +101,8 @@
         }
         let size = spec.radius * 2 * $gameMap.tileWidth();
         let alpha = 1;
-        if (spec.flicker) {
+        // (a test tool taking pictures sets __rmmzStill so every screen is lit alike)
+        if (spec.flicker && !window.__rmmzStill) {
             const t = Graphics.frameCount + sprite._phase;
             const n = Math.sin(t * 0.21) * 0.5 + Math.sin(t * 0.37 + 1.3) * 0.3 + Math.sin(t * 0.93) * 0.2;
             size *= 1 + n * 0.06;
@@ -144,6 +152,32 @@
         }
         this._rmmzLight = layer;
         this._baseSprite.addChild(layer);
+
+        const glowName = String(meta()["lightmap-glow"] || "").trim();
+        if (glowName) {
+            const sprite = new Sprite(ImageManager.loadParallax(glowName));
+            sprite.blendMode = PIXI.BLEND_MODES.ADD;
+            sprite._shimmer = !!meta()["lightmap-shimmer"];
+            layer._glowPicture = sprite;
+            this._baseSprite.addChild(sprite);
+        }
+        const vignette = Number(meta()["light-vignette"]) || 0;
+        if (vignette > 0) {
+            const bitmap = new Bitmap(256, 256);
+            const ctx = bitmap.context;
+            const g = ctx.createRadialGradient(128, 128, 60, 128, 128, 182);
+            const edge = Math.round(255 * (1 - vignette.clamp(0, 1)));
+            g.addColorStop(0, "rgb(255,255,255)");
+            g.addColorStop(1, "rgb(" + edge + "," + edge + "," + edge + ")");
+            ctx.fillStyle = g;
+            ctx.fillRect(0, 0, 256, 256);
+            bitmap.baseTexture.update();
+            const sprite = new Sprite(bitmap);
+            sprite.blendMode = PIXI.BLEND_MODES.MULTIPLY;
+            sprite.scale.set(Graphics.width / 256, Graphics.height / 256);
+            this._rmmzVignette = sprite;
+            this._baseSprite.addChild(sprite);
+        }
     };
 
     const _update = Spriteset_Map.prototype.update;
@@ -171,6 +205,19 @@
                 layer._level += (target - layer._level).clamp(-4, 4);
                 layer._filter.alpha = layer._level / 255;
             }
+        }
+        const picture = layer._glowPicture;
+        if (picture) {
+            const gb = picture.bitmap;
+            if (gb && gb.isReady() && gb.width > 0) {
+                picture.scale.x = ($gameMap.width() * tw) / gb.width;
+                picture.scale.y = ($gameMap.height() * th) / gb.height;
+            }
+            picture.x = baked.x;
+            picture.y = baked.y;
+            const t = Graphics.frameCount;
+            const breath = picture._shimmer && !window.__rmmzStill ? 0.86 + 0.09 * Math.sin(t * 0.018) + 0.05 * Math.sin(t * 0.047 + 1.7) : 1;
+            picture.alpha = (layer._level / 255) * breath;
         }
         for (const sprite of layer._eventGlows) {
             const event = sprite._event;

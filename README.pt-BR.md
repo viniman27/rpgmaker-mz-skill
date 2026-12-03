@@ -89,7 +89,8 @@ projetos e conversas em português.
   volta, e o tile de chegada calculado.
 - Iluminação assada: fontes de luz na planta, paredes barram a luz, uma imagem
   multiplicada sobre o mapa por um plugin auxiliar pequeno; força opcional por dia/noite,
-  chamas que tremulam e uma luz que o jogador carrega.
+  chamas que tremulam e uma luz que o jogador carrega. Halos, luz de janela no chão,
+  feixes de luz, névoa, sombra de copa e sombra de parede vão numa segunda imagem, somada.
 - Mapas pintados (parallax mapping): `rmmz map layers` exporta o mapa em imagens de chão e
   sobreposição para pintar por cima e passa a exibir o mapa por elas, com os tiles
   continuando a definir a colisão.

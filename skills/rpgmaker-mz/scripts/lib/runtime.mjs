@@ -732,6 +732,14 @@ export async function screenshotWholeMap(session, file) {
     try { if (s._mapNameWindow) { s._mapNameWindow.hide(); s._mapNameWindow.close(); } } catch (e) {}
     // the scene re-shows its touch menu button every frame: stop that for this session
     try { s.updateMenuButton = function() { if (this._menuButton) this._menuButton.visible = false; }; s.updateMenuButton(); } catch (e) {}
+    // windows (a HUD) and a screen-edge vignette belong to the screen, not to the map
+    try { if (s._windowLayer) { window.__rmmzWinVisible = s._windowLayer.visible; s._windowLayer.visible = false; } } catch (e) {}
+    try { if (s._spriteset && s._spriteset._rmmzVignette) s._spriteset._rmmzVignette.visible = false; } catch (e) {}
+    // a clock or a parallel event may keep changing the screen tone: every screen is taken in the tone of the first
+    window.__rmmzTone = $gameScreen.tone().clone();
+    window.__rmmzStill = true;
+    if (!window.__rmmzStartTint) { window.__rmmzStartTint = Game_Screen.prototype.startTint; Game_Screen.prototype.startTint = function() {}; }
+    window.__rmmzFrame = Graphics.frameCount; // effects that pulse with the frame count look the same on every screen
     $gamePlayer.setTransparent(true);
     try { $gamePlayer.followers().hide ? $gamePlayer.hideFollowers() : 0; } catch (e) {}
     return JSON.stringify({ w: $dataMap.width, h: $dataMap.height, tw: $gameMap.tileWidth(), th: $gameMap.tileHeight(), sw: Graphics.width, sh: Graphics.height });
@@ -748,7 +756,7 @@ export async function screenshotWholeMap(session, file) {
       const at = JSON.parse(await session.eval(`(() => { $gameMap.setDisplayPos(${tx}, ${ty}); return JSON.stringify([$gameMap.displayX(), $gameMap.displayY()]); })()`, { awaitPromise: false }));
       await session.waitFrames(4);
       // a camera plugin may move the view back; pin it again right before the capture
-      await session.eval(`$gameMap.setDisplayPos(${at[0]}, ${at[1]}); true`, { awaitPromise: false });
+      await session.eval(`$gameMap.setDisplayPos(${at[0]}, ${at[1]}); $gameScreen._tone = window.__rmmzTone.clone(); $gameScreen._toneDuration = 0; Graphics.frameCount = window.__rmmzFrame; true`, { awaitPromise: false });
       await session.waitFrames(2);
       const shot = await session.cdp.send("Page.captureScreenshot", { format: "png" });
       const img = decodePng(Buffer.from(shot.data, "base64"), "screenshot");
@@ -760,7 +768,7 @@ export async function screenshotWholeMap(session, file) {
     }
   }
   writePng(file, out);
-  await session.eval("$gamePlayer.setTransparent(false); $gamePlayer.center($gamePlayer.x, $gamePlayer.y); true", { awaitPromise: false });
+  await session.eval("window.__rmmzStill = false; if (window.__rmmzStartTint) { Game_Screen.prototype.startTint = window.__rmmzStartTint; window.__rmmzStartTint = null; } $gamePlayer.setTransparent(false); $gamePlayer.center($gamePlayer.x, $gamePlayer.y); try { const s = SceneManager._scene; if (s._windowLayer) s._windowLayer.visible = window.__rmmzWinVisible !== false; if (s._spriteset && s._spriteset._rmmzVignette) s._spriteset._rmmzVignette.visible = true; } catch (e) {} true", { awaitPromise: false });
   await session.waitFrames(4);
   return { file, width: out.width, height: out.height, screens: xs.length * ys.length };
 }

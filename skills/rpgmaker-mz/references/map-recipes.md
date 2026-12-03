@@ -270,6 +270,10 @@ rmmz map build plan.json --render out.png
   `cold`, `pink`, `blue`, `cyan`, `green`, `red`, `purple`, `yellow`, or `[r, g, b]`),
   `intensity` (default 1). A decoration with `"light"` is a source at its own position;
   `dx`/`dy` move it to the lamp head.
+- Each light also gets a **halo** added on top (`"glow"`, 0 to 1, default 0.4): it is what
+  makes a lamp look lit instead of merely less dark. Raise it for neon, crystals and
+  fire, set 0 for a source that is off screen. `"cone": { "angle": 90, "spread": 70 }`
+  turns a light into a spot (angle in degrees: 0 right, 90 down).
 - **Walls stop light.** Ceilings and roofs stay at the ambient level, wall faces take
   light and stop it, so a lamp lights its own room and not the next one, and a street
   lamp lights the facade but not the roof. A source placed on a wall face (a wall lamp,
@@ -299,6 +303,43 @@ rmmz map build plan.json --render out.png
   walls, so keep them small (2-3 tiles) and let the baked picture carry the place; they
   show in the game, not in the static render. Things that glow by themselves (neon,
   screens) are dimmed with their surroundings unless a source sits on them.
+
+### Atmosphere: windows, shafts, haze, canopy
+
+The same `light` object takes the effects that make a lit map look painted. They are
+baked into the two pictures (one multiplied, one added) and cost nothing at run time.
+
+```json
+"light": {
+  "ambient": "candlelit",
+  "lights":  [{ "x": 12, "y": 10.5, "radius": 4, "color": "candle", "glow": 0.6 }],
+  "windows": [{ "x": 13, "y": 2, "width": 2, "length": 4, "skew": -0.6, "color": "moon", "panes": [3, 2] }],
+  "shafts":  { "angle": 115, "color": "sun", "intensity": 0.3 },
+  "haze":    { "color": "warm", "strength": 0.05 },
+  "dapple":  { "strength": 0.3 },
+  "vignette": 0.35
+}
+```
+
+| Key | What it draws | Use it for |
+|---|---|---|
+| `windows` | The shape of a window thrown on the floor below it, with the bars of its panes. `x`,`y` is the window's tile on the back wall, `width` in tiles, `length` how far it reaches, `skew` how much it leans (negative: to the left), `panes` `[columns, rows]` | Any room with a window: sun by day (`sun`), moon by night (`moon`). The strongest single cue that a room has an outside |
+| `shafts` | Diagonal beams across the whole map. `angle` is the way the light travels (90 straight down, 115 down and to the left), `count`, `width` (tiles), `intensity` (0.2-0.4), `fade` along the way, `floorOnly` to keep them off ceilings | Forest clearings, ruins, cathedrals, underwater, dusty halls. One direction for the whole game world at a given hour |
+| `haze` | A thin uneven veil of colour: `strength` 0.03-0.15, `color`, `scale` of the patches, `noise: false` for an even tint | Mist, dust, smoke, depth under water, the warm air of a tavern. Past 0.15 it washes the map out |
+| `dapple` | Patches of shade and flecks of sun on open ground: `strength`, `scale` (tiles), `sun` (the flecks) | Under trees. Not on streets or indoors |
+| `occlusion` | A soft shadow where walls meet the floor (default 0.22; 0 turns it off) | Leave it on: it is what seats walls on the ground |
+| `vignette` | Darker screen edges in game (0.2-0.4) | Interiors, caves, horror. Not shown in the static render or whole-map pictures |
+| `shimmer` | The added picture breathes slowly (on by default with shafts or haze; `false` to stop it) | |
+
+More ambient levels for these: `golden`, `sunset`, `forest`, `moonlight`, `underwater`,
+`cave`, `candlelit`; more colours: `sun`, `moon`, `teal`, `candle`.
+
+What makes the difference, in order: (1) an ambient colour that is a decision, not grey
+(golden afternoon, teal cave, blue night); (2) halos on every visible source, with two
+or three colours at most; (3) one directional cue, a window or shafts, so the light
+comes from somewhere; (4) contrast: leave real darkness between the pools instead of
+lighting everything a little. Daylight scenes are lit too: `"ambient": "golden"` with
+shafts and dapple, no lamps.
 
 Additive glow sprites (below) are still right for a small halo around a bright object.
 Do not use both for the same lamp.

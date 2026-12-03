@@ -1,20 +1,30 @@
 /**
- * Baked lighting: a picture of the light and darkness of a whole map, computed
- * from light sources and the walls that stop them. In game a small helper plugin
- * multiplies it over the map; `rmmz map render` applies it the same way.
+ * Baked lighting: two pictures of a whole map computed from its light sources and
+ * the walls that stop them.
+ *
+ *   light  multiplied over the map: the darkness of the place, the pools of light in
+ *          it, window light on the floor, shadows of a canopy, shadows where walls
+ *          meet the floor
+ *   glow   added on top: halos around the sources, shafts of light, haze
+ *
+ * In game a small helper plugin shows both; `rmmz map render` applies them the same way.
  */
 import { RmmzError } from "./project.mjs";
 import { TILE, autotileKind, autotileType, getTile } from "./maps.mjs";
 import { Image } from "./png.mjs";
 
 export const LIGHT_PLUGIN = "RMMZ_LightLayer";
-export const LIGHT_SCALE = 4; // the baked picture has 1/4 of the map's resolution
+export const LIGHT_SCALE = 2; // the baked pictures have 1/2 of the map's resolution (1/4 for very large maps)
 
 const PRESETS = {
   warm: [255, 214, 150], lamp: [255, 214, 150], neon_pink: [255, 90, 190], pink: [255, 90, 190], neon_blue: [90, 170, 255], blue: [90, 170, 255],
   cyan: [90, 240, 255], green: [120, 255, 150], red: [255, 80, 70], fire: [255, 150, 60], white: [255, 255, 255], cold: [200, 225, 255], purple: [190, 110, 255], yellow: [255, 235, 120],
+  sun: [255, 236, 170], moon: [170, 200, 255], teal: [80, 220, 210], candle: [255, 180, 90],
 };
-const AMBIENT = { day: [255, 255, 255], dusk: [190, 150, 150], evening: [150, 130, 160], night: [70, 76, 120], dark: [38, 40, 62], interior: [150, 150, 165], dim: [110, 110, 130], cellar: [60, 60, 78] };
+const AMBIENT = {
+  day: [255, 255, 255], dusk: [190, 150, 150], evening: [150, 130, 160], night: [70, 76, 120], dark: [38, 40, 62], interior: [150, 150, 165], dim: [110, 110, 130], cellar: [60, 60, 78],
+  golden: [255, 232, 188], sunset: [255, 190, 150], forest: [205, 228, 190], moonlight: [92, 112, 170], underwater: [70, 140, 160], cave: [64, 74, 100], candlelit: [120, 96, 70],
+};
 
 function color(value, what, table) {
   if (Array.isArray(value) && value.length >= 3 && value.every(n => Number.isFinite(n))) return value.slice(0, 3).map(n => Math.max(0, Math.min(255, n)));
@@ -43,23 +53,95 @@ export function lightHex(value, what = "light colour") {
   return "#" + color(value ?? "warm", what, PRESETS).map(n => Math.round(n).toString(16).padStart(2, "0")).join("");
 }
 
+// ---- small numeric helpers ----------------------------------------------------------
+
+function rng(seed) {
+  let a = (seed >>> 0) || 1;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const smooth = t => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+function hash2(x, y, seed) {
+  let h = (x * 374761393 + y * 668265263 + seed * 1442695041) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
+/** Smooth value noise, 0..1, two octaves. */
+function noise(x, y, seed) {
+  let total = 0, amp = 0.65, norm = 0;
+  for (let o = 0; o < 2; o++) {
+    const xi = Math.floor(x), yi = Math.floor(y);
+    const fx = smooth(x - xi), fy = smooth(y - yi);
+    const a = hash2(xi, yi, seed + o), b = hash2(xi + 1, yi, seed + o), c = hash2(xi, yi + 1, seed + o), d = hash2(xi + 1, yi + 1, seed + o);
+    total += amp * ((a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy);
+    norm += amp;
+    amp *= 0.5; x = x * 2 + 17.3; y = y * 2 + 9.1;
+  }
+  return total / norm;
+}
+/** Separable box blur of a float buffer with `ch` channels. */
+function blur(buf, W, H, ch, radius, passes) {
+  if (radius < 1) return buf;
+  let src = buf;
+  for (let p = 0; p < passes; p++) {
+    for (const horizontal of [true, false]) {
+      const out = new Float32Array(src.length);
+      const n = horizontal ? W : H, m = horizontal ? H : W;
+      for (let j = 0; j < m; j++) {
+        for (let c = 0; c < ch; c++) {
+          let sum = 0, count = 0;
+          const at = i => (horizontal ? (j * W + i) * ch + c : (i * W + j) * ch + c);
+          for (let i = 0; i <= Math.min(radius, n - 1); i++) { sum += src[at(i)]; count++; }
+          for (let i = 0; i < n; i++) {
+            out[at(i)] = sum / count;
+            const add = i + radius + 1, drop = i - radius;
+            if (add < n) { sum += src[at(add)]; count++; }
+            if (drop >= 0) { sum -= src[at(drop)]; count--; }
+          }
+        }
+      }
+      src = out;
+    }
+  }
+  return src;
+}
+
 /**
- * spec: { ambient, lights: [{ x, y, radius, color, intensity, cone? }] }
- * x, y are tile coordinates of the source (a whole number is the centre of that tile).
- * Returns an Image of (width * tile / LIGHT_SCALE) x (height * tile / LIGHT_SCALE).
+ * spec: {
+ *   ambient,
+ *   lights:  [{ x, y, radius, color, intensity, glow, cone: { angle, spread } }],
+ *   windows: [{ x, y, width, length, skew, color, intensity, panes: [cols, rows] }],
+ *   shafts:  { angle, count, width, color, intensity, fade, seed, everywhere },
+ *   haze:    { color, strength, noise, scale, seed, everywhere },
+ *   dapple:  { strength, scale, seed },
+ *   occlusion: 0..1 (shadow where walls meet the floor; default 0.22, 0 turns it off)
+ * }
+ * x, y are tile coordinates (a whole number is the centre of that tile).
+ * Returns { image, glow (or null), lights, ambient, litShare, resolution }.
  */
 export function bakeLight(map, spec, { tileSize = 48, block = null } = {}) {
-  const res = Math.max(4, Math.round(tileSize / LIGHT_SCALE)); // pixels per tile in the baked picture
+  const big = map.width * map.height * (tileSize / LIGHT_SCALE) ** 2 > 2600000;
+  const res = Math.max(4, Math.round(tileSize / (big ? LIGHT_SCALE * 2 : LIGHT_SCALE))); // pixels per tile in the baked pictures
   const W = map.width * res, H = map.height * res;
   const ambient = color(spec.ambient ?? "night", "ambient", AMBIENT);
   const grid = lightGrid(map, block);
   const cell = (x, y) => (x < 0 || y < 0 || x >= map.width || y >= map.height ? 2 : grid[y * map.width + x]);
-  const acc = new Float32Array(W * H * 3);
+  const acc = new Float32Array(W * H * 3);   // light added to the ambient level
+  const glow = new Float32Array(W * H * 3);  // light added on top of the finished picture
+  let hasGlow = false;
+
+  // ---- point lights -------------------------------------------------------------
   const lights = (spec.lights || []).map((l, i) => {
     if (!Number.isFinite(l.x) || !Number.isFinite(l.y)) throw new RmmzError(`lights[${i}]: needs x and y in tiles.`);
+    const cone = l.cone ? { angle: ((Number(l.cone.angle ?? 90) * Math.PI) / 180), spread: (Math.max(5, Number(l.cone.spread ?? 70)) * Math.PI) / 180 } : null;
     return {
       x: l.x + (Number.isInteger(l.x) ? 0.5 : 0), y: l.y + (Number.isInteger(l.y) ? 0.5 : 0),
       radius: Math.max(0.5, Number(l.radius) || 4), color: color(l.color ?? "warm", `lights[${i}].color`, PRESETS), intensity: Math.max(0, l.intensity ?? 1),
+      glow: Math.max(0, Math.min(1, l.glow ?? 0.4)), cone,
     };
   });
   for (const L of lights) {
@@ -75,6 +157,13 @@ export function bakeLight(map, spec, { tileSize = 48, block = null } = {}) {
         if (d > L.radius) continue;
         const target = cell(Math.floor(tx), Math.floor(ty));
         if (target === 2) continue;
+        let shape = 1;
+        if (L.cone && d > 0.35) {
+          let da = Math.abs(Math.atan2(dy, dx) - L.cone.angle);
+          if (da > Math.PI) da = 2 * Math.PI - da;
+          shape = smooth(1 - (da - L.cone.spread / 2) / (L.cone.spread * 0.35 + 0.05));
+          if (shape <= 0) continue;
+        }
         // walk the ray: open cells pass; a wall face may be entered and crossed only into
         // more wall face (the two or three rows of one wall); anything after that is dark
         let ok = true;
@@ -89,55 +178,206 @@ export function bakeLight(map, spec, { tileSize = 48, block = null } = {}) {
         }
         if (!ok) continue;
         const f = 1 - (d / L.radius) ** 2;
-        const k = f * f * L.intensity;
+        const k = f * f * L.intensity * shape;
         const o = (py * W + px) * 3;
         acc[o] += L.color[0] * k;
         acc[o + 1] += L.color[1] * k;
         acc[o + 2] += L.color[2] * k;
       }
     }
-  }
-  // soften the hard edges the cell grid leaves (two passes of a 3x3 box)
-  let buf = acc;
-  for (let pass = 0; pass < 2; pass++) {
-    const out = new Float32Array(buf.length);
-    for (let y = 0; y < H; y++) {
-      for (let x = 0; x < W; x++) {
-        for (let c = 0; c < 3; c++) {
-          let sum = 0, n = 0;
-          for (let j = -1; j <= 1; j++) {
-            const yy = y + j;
-            if (yy < 0 || yy >= H) continue;
-            for (let i = -1; i <= 1; i++) {
-              const xx = x + i;
-              if (xx < 0 || xx >= W) continue;
-              sum += buf[(yy * W + xx) * 3 + c];
-              n++;
-            }
-          }
-          out[(y * W + x) * 3 + c] = sum / n;
+    // the halo: what makes a lamp look lit instead of merely less dark
+    if (L.glow > 0) {
+      hasGlow = true;
+      const hr = Math.max(0.7, Math.min(1.6, L.radius * 0.3));
+      const gx0 = Math.max(0, Math.floor((L.x - hr) * res)), gx1 = Math.min(W - 1, Math.ceil((L.x + hr) * res));
+      const gy0 = Math.max(0, Math.floor((L.y - hr) * res)), gy1 = Math.min(H - 1, Math.ceil((L.y + hr) * res));
+      for (let py = gy0; py <= gy1; py++) {
+        for (let px = gx0; px <= gx1; px++) {
+          const d = Math.hypot((px + 0.5) / res - L.x, (py + 0.5) / res - L.y) / hr;
+          if (d >= 1) continue;
+          const k = (1 - d * d) ** 3 * L.glow * Math.min(1.2, L.intensity) * 0.9;
+          const o = (py * W + px) * 3;
+          glow[o] += L.color[0] * k; glow[o + 1] += L.color[1] * k; glow[o + 2] += L.color[2] * k;
         }
       }
     }
-    buf = out;
   }
+
+  // ---- window light: the shape of a window thrown on the floor below it --------------
+  const windows = (spec.windows || []).map((w, i) => {
+    if (!Number.isFinite(w.x) || !Number.isFinite(w.y)) throw new RmmzError(`windows[${i}]: needs x and y (the window's tile on the wall).`);
+    return {
+      x: w.x, y: w.y, width: Math.max(0.5, Number(w.width) || 1), length: Math.max(1, Number(w.length) || 3), skew: Number(w.skew ?? 0.5),
+      color: color(w.color ?? "sun", `windows[${i}].color`, PRESETS), intensity: Math.max(0, w.intensity ?? 0.9),
+      panes: Array.isArray(w.panes) ? [Math.max(1, w.panes[0] | 0), Math.max(1, w.panes[1] | 0)] : [2, 2],
+    };
+  });
+  for (const w of windows) {
+    let top = Math.floor(w.y);
+    while (top < map.height && cell(Math.floor(w.x), top) !== 0) top++; // first floor row under the wall
+    if (top >= map.height || top - Math.floor(w.y) > 5) continue;
+    const y0 = top + 0.15;
+    const cx = w.x + w.width / 2;
+    const px0 = Math.max(0, Math.floor((w.x - Math.abs(w.skew) * w.length - w.width) * res)), px1 = Math.min(W - 1, Math.ceil((w.x + w.width * 2 + Math.abs(w.skew) * w.length) * res));
+    for (let py = Math.floor(y0 * res); py <= Math.min(H - 1, Math.ceil((y0 + w.length) * res)); py++) {
+      const ty = (py + 0.5) / res;
+      const t = (ty - y0) / w.length;
+      if (t < 0 || t > 1) continue;
+      for (let px = px0; px <= px1; px++) {
+        const tx = (px + 0.5) / res;
+        if (cell(Math.floor(tx), Math.floor(ty)) !== 0) continue;
+        const u = (tx - w.skew * (ty - y0) - cx) / (w.width * (1 + 0.3 * t)) + 0.5;
+        if (u < 0 || u > 1) continue;
+        // nothing solid between the wall and this spot, along the beam
+        let clear = true;
+        for (let yy = top; yy < Math.floor(ty) && clear; yy++) if (cell(Math.floor(tx - w.skew * (ty - (yy + 0.5))), yy) !== 0) clear = false;
+        if (!clear) continue;
+        const bar = v => { const f = v - Math.floor(v); return 0.12 + 0.88 * smooth((Math.min(f, 1 - f) - 0.05) / 0.06); };
+        const frame = smooth(Math.min(u, 1 - u) / 0.05) * smooth(Math.min(t, 1 - t) / 0.04);
+        const k = w.intensity * frame * bar(u * w.panes[0]) * bar(t * w.panes[1]) * (1 - 0.55 * t);
+        const o = (py * W + px) * 3;
+        for (let c = 0; c < 3; c++) { acc[o + c] += w.color[c] * k; glow[o + c] += w.color[c] * k * 0.22; }
+        hasGlow = true;
+      }
+    }
+  }
+
+  // Shafts and haze hang in the air: they cross roofs and walls, but not the void
+  // outside the map's tiles. "floorOnly" keeps them off ceilings (interiors).
+  const voidAt = (px, py) => !getTile(map, Math.floor(px / res), Math.floor(py / res), 0);
+  const skip = (o, px, py) => (o.floorOnly ? grid[Math.floor(py / res) * map.width + Math.floor(px / res)] === 2 : voidAt(px, py));
+
+  // ---- shafts of light across the map ---------------------------------------------
+  if (spec.shafts) {
+    const s = spec.shafts === true ? {} : spec.shafts;
+    const col = color(s.color ?? "sun", "shafts.color", PRESETS);
+    const angle = ((Number(s.angle ?? 115)) * Math.PI) / 180; // the way the light travels: 90 = straight down
+    const ax = Math.cos(angle), ay = Math.sin(angle), pxn = -ay, pyn = ax;
+    const corners = [[0, 0], [map.width, 0], [0, map.height], [map.width, map.height]];
+    const us = corners.map(c => c[0] * pxn + c[1] * pyn), vs = corners.map(c => c[0] * ax + c[1] * ay);
+    const umin = Math.min(...us), umax = Math.max(...us), vmin = Math.min(...vs), vmax = Math.max(...vs);
+    const rand = rng(s.seed ?? map.width * 131 + map.height * 17 + 5);
+    const count = Math.max(1, Math.round(s.count ?? Math.max(3, (umax - umin) / 3.2)));
+    const width = Math.max(0.3, Number(s.width) || 1.3);
+    const beams = Array.from({ length: count }, (_, i) => ({ c: umin + ((i + 0.15 + rand() * 0.7) / count) * (umax - umin), w: width * (0.45 + rand() * 0.9), s: 0.45 + rand() * 0.55 }));
+    const intensity = Math.max(0, s.intensity ?? 0.3), fade = Math.max(0, Math.min(1, s.fade ?? 0.6));
+    for (let py = 0; py < H; py++) {
+      for (let px = 0; px < W; px++) {
+        if (skip(s, px, py)) continue;
+        const tx = (px + 0.5) / res, ty = (py + 0.5) / res;
+        const u = tx * pxn + ty * pyn, v = (tx * ax + ty * ay - vmin) / (vmax - vmin || 1);
+        let sum = 0;
+        for (const b of beams) { const d = Math.abs(u - b.c) / b.w; if (d < 1) sum += b.s * (1 - d * d) ** 2; }
+        if (sum <= 0) continue;
+        const k = Math.min(1, sum) * intensity * (1 - fade * v);
+        const o = (py * W + px) * 3;
+        glow[o] += col[0] * k; glow[o + 1] += col[1] * k; glow[o + 2] += col[2] * k;
+      }
+    }
+    hasGlow = true;
+  }
+
+  // ---- haze: mist, dust in the air, the tint of water -------------------------------
+  if (spec.haze) {
+    const h = spec.haze === true ? {} : spec.haze;
+    const col = color(h.color ?? "cold", "haze.color", PRESETS);
+    const strength = Math.max(0, Math.min(1, h.strength ?? 0.15)), scale = Math.max(0.5, Number(h.scale) || 5), seed = h.seed ?? 7;
+    for (let py = 0; py < H; py++) {
+      for (let px = 0; px < W; px++) {
+        if (skip(h, px, py)) continue;
+        const n = h.noise === false ? 1 : 0.35 + 1.1 * noise((px + 0.5) / res / scale, (py + 0.5) / res / scale, seed) ** 1.6;
+        const k = strength * n;
+        const o = (py * W + px) * 3;
+        glow[o] += col[0] * k; glow[o + 1] += col[1] * k; glow[o + 2] += col[2] * k;
+      }
+    }
+    hasGlow = true;
+  }
+
+  // ---- shadows of a canopy, and where walls meet the floor ---------------------------
+  const dapple = spec.dapple ? (spec.dapple === true ? {} : spec.dapple) : null;
+  const dStrength = dapple ? Math.max(0, Math.min(0.9, dapple.strength ?? 0.35)) : 0;
+  const dScale = dapple ? Math.max(0.4, Number(dapple.scale) || 1.7) : 1, dSeed = dapple ? dapple.seed ?? 3 : 0;
+  if (dapple) {
+    // the other half of a canopy's shadow: flecks of sun where the leaves let it through
+    const col = color(dapple.color ?? "sun", "dapple.color", PRESETS);
+    const sunny = Math.max(0, Math.min(1, dapple.sun ?? dStrength * 0.6));
+    for (let py = 0; py < H && sunny > 0; py++) {
+      for (let px = 0; px < W; px++) {
+        if (grid[Math.floor(py / res) * map.width + Math.floor(px / res)] !== 0) continue;
+        const k = sunny * smooth((noise((px + 0.5) / res / dScale, (py + 0.5) / res / dScale, dSeed) - 0.56) / 0.2);
+        if (k <= 0) continue;
+        const o = (py * W + px) * 3;
+        glow[o] += col[0] * k; glow[o + 1] += col[1] * k; glow[o + 2] += col[2] * k;
+      }
+    }
+    hasGlow = hasGlow || sunny > 0;
+  }
+  // soften the hard edges the cell grid leaves
+  const soft = Math.max(1, Math.round(res / 12));
+  const lit3 = blur(acc, W, H, 3, soft, 2);
+  const glow3 = hasGlow ? blur(glow, W, H, 3, soft, 1) : null;
+
+  const occ = Math.max(0, Math.min(0.8, spec.occlusion ?? 0.22));
+  let shade = null;
+  if (occ > 0) {
+    shade = new Float32Array(W * H);
+    for (let ty = 0; ty < map.height; ty++) {
+      for (let tx = 0; tx < map.width; tx++) {
+        if (cell(tx, ty) !== 0) continue;
+        const up = cell(tx, ty - 1) !== 0, left = cell(tx - 1, ty) !== 0, right = cell(tx + 1, ty) !== 0, down = cell(tx, ty + 1) !== 0;
+        if (!up && !left && !right && !down) continue;
+        for (let j = 0; j < res; j++) {
+          for (let i = 0; i < res; i++) {
+            const fx = (i + 0.5) / res, fy = (j + 0.5) / res;
+            let s = 0;
+            if (up) s = Math.max(s, (1 - fy / 0.6) * 1);          // the wall above throws the longest shadow
+            if (left) s = Math.max(s, (1 - fx / 0.3) * 0.6);
+            if (right) s = Math.max(s, (1 - (1 - fx) / 0.3) * 0.6);
+            if (down) s = Math.max(s, (1 - (1 - fy) / 0.22) * 0.45);
+            if (s > 0) shade[(ty * res + j) * W + tx * res + i] = s * s;
+          }
+        }
+      }
+    }
+    shade = blur(shade, W, H, 1, soft, 1);
+  }
+
   const img = new Image(W, H);
   let lit = 0;
-  for (let i = 0; i < W * H; i++) {
-    const r = buf[i * 3], g = buf[i * 3 + 1], b = buf[i * 3 + 2];
-    if (r + g + b > 24) lit++;
-    // light adds to the ambient level; the brightest channel is kept at or under white so colour survives
-    let R = ambient[0] + r, G = ambient[1] + g, B = ambient[2] + b;
-    const m = Math.max(R, G, B);
-    if (m > 255) { R = (R * 255) / m; G = (G * 255) / m; B = (B * 255) / m; }
-    img.data[i * 4] = R; img.data[i * 4 + 1] = G; img.data[i * 4 + 2] = B; img.data[i * 4 + 3] = 255;
+  for (let py = 0; py < H; py++) {
+    for (let px = 0; px < W; px++) {
+      const i = py * W + px;
+      const r = lit3[i * 3], g = lit3[i * 3 + 1], b = lit3[i * 3 + 2];
+      if (r + g + b > 24) lit++;
+      let base = 1;
+      if (dStrength && grid[Math.floor(py / res) * map.width + Math.floor(px / res)] === 0) {
+        const n = noise((px + 0.5) / res / dScale, (py + 0.5) / res / dScale, dSeed);
+        base = 1 - dStrength * smooth((0.5 - n) / 0.2);
+      }
+      // light adds to the ambient level; the brightest channel is kept at or under white so colour survives
+      let R = ambient[0] * base + r, G = ambient[1] * base + g, B = ambient[2] * base + b;
+      const m = Math.max(R, G, B);
+      if (m > 255) { R = (R * 255) / m; G = (G * 255) / m; B = (B * 255) / m; }
+      const k = shade ? 1 - occ * Math.min(1, shade[i]) : 1;
+      img.data[i * 4] = R * k; img.data[i * 4 + 1] = G * k; img.data[i * 4 + 2] = B * k; img.data[i * 4 + 3] = 255;
+    }
+  }
+  let glowImage = null;
+  if (glow3) {
+    glowImage = new Image(W, H);
+    for (let i = 0; i < W * H; i++) {
+      let R = glow3[i * 3], G = glow3[i * 3 + 1], B = glow3[i * 3 + 2];
+      const m = Math.max(R, G, B);
+      if (m > 255) { R = (R * 255) / m; G = (G * 255) / m; B = (B * 255) / m; }
+      glowImage.data[i * 4] = R; glowImage.data[i * 4 + 1] = G; glowImage.data[i * 4 + 2] = B; glowImage.data[i * 4 + 3] = 255;
+    }
   }
   const open = grid.reduce((n, v) => n + (v !== 2 ? 1 : 0), 0) * res * res;
-  return { image: img, lights: lights.length, ambient, litShare: open ? lit / open : 0, resolution: res };
+  return { image: img, glow: glowImage, lights: lights.length + windows.length, ambient, litShare: open ? lit / open : 0, resolution: res };
 }
 
-/** Multiply a baked light picture over a rendered map (the render's top-left margin is skipped). */
-export function applyLight(target, light, { margin = 0, width, height, strength = 1 } = {}) {
+function eachSample(target, light, margin, width, height, fn) {
   const w = width ?? target.width - margin, h = height ?? target.height - margin;
   const sx = light.width / w, sy = light.height / h;
   for (let y = 0; y < h; y++) {
@@ -150,11 +390,24 @@ export function applyLight(target, light, { margin = 0, width, height, strength 
       const a = (y0 * light.width + x0) * 4, b = a + 4, c = a + light.width * 4, d = c + 4;
       for (let k = 0; k < 3; k++) {
         const v = (light.data[a + k] * (1 - wx) + light.data[b + k] * wx) * (1 - wy) + (light.data[c + k] * (1 - wx) + light.data[d + k] * wx) * wy;
-        const m = 255 - (255 - v) * strength;
-        target.data[o + k] = (target.data[o + k] * m) / 255;
+        fn(o + k, v);
       }
     }
   }
+}
+
+/** Multiply a baked light picture over a rendered map (the render's top-left margin is skipped). */
+export function applyLight(target, light, { margin = 0, width, height, strength = 1 } = {}) {
+  eachSample(target, light, margin, width, height, (o, v) => {
+    target.data[o] = (target.data[o] * (255 - (255 - v) * strength)) / 255;
+  });
+}
+
+/** Add a baked glow picture on top of a rendered map. */
+export function applyGlow(target, glow, { margin = 0, width, height, strength = 1 } = {}) {
+  eachSample(target, glow, margin, width, height, (o, v) => {
+    target.data[o] = Math.min(255, target.data[o] + v * strength);
+  });
 }
 
 export const lightPresets = { colors: Object.keys(PRESETS), ambient: Object.keys(AMBIENT) };

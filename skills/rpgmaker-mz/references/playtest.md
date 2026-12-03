@@ -180,7 +180,7 @@ PASS
 | `{ "wait": frames }` | Let the game run |
 | `{ "expect": {...} }` | Assert. `switch`, `variable`, `item`, `weapon`, `armor`, `gold`, `map`, `scene`, `position` `[x, y]`, `party`, `selfSwitch` `[[m, e, "A", true]]`, `eventPage` `[[eventId, page]]` (which page is active; 0 = none), `text` / `noText` (substring, or a list, shown or not shown since the previous text expectation), `eval` (a JavaScript expression that must be truthy) |
 | `{ "screenshot": "file.png" }` | Relative to the script file |
-| `{ "wholeMap": "file.png" }` | The entire current map as the player sees it, in the state the script has reached (night set by the clock, a door already opened). The camera returns to the player afterwards |
+| `{ "wholeMap": "file.png" }` | The entire current map as the player sees it, in the state the script has reached (night set by the clock, a door already opened). The camera returns to the player afterwards. Windows (a HUD) are hidden and the screen tone is held still while the screens are taken |
 | `{ "ui": "dir" }` | The picture of every standard screen (`--ui`), with the party, items and state the script has set |
 | `{ "eval": "js" }` | Evaluate and print |
 

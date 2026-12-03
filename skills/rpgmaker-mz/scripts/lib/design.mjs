@@ -603,7 +603,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
       const at = Array.isArray(d.center) ? d.center : [d.x, d.y];
       // a flame: most of it is baked (walls stop it), a small live glow on the event flickers on top
       if (l.flicker) ev.note += ` <light:${Math.round((l.radius || 4) * 0.55 * 10) / 10},${lightHex(l.color, `decor "${d.name || ev.name}" light.color`)},flicker>`;
-      decorLights.push({ x: at[0] + (l.dx || 0), y: at[1] + (l.dy || 0), radius: l.radius, color: l.color, intensity: (l.intensity ?? 1) * (l.flicker ? 0.8 : 1) });
+      decorLights.push({ x: at[0] + (l.dx || 0), y: at[1] + (l.dy || 0), radius: l.radius, color: l.color, intensity: (l.intensity ?? 1) * (l.flicker ? 0.8 : 1), glow: l.glow, cone: l.cone });
     }
     decor.push({ id: addEvent(map, ev), name: ev.name, x: d.x, y: d.y });
     // A solid object should block. Events alone do not guarantee it: pixel-movement
@@ -676,12 +676,13 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     warnings.push(`"offset" is written to the event notes, but the game only applies it with the helper plugin: rmmz plugin helper ${OFFSET_PLUGIN}. Until then those objects sit on the grid.`);
   }
   // ---- baked light ---------------------------------------------------------
-  map.note = String(map.note || "").replace(/\s*<(lightmap(-var)?|light-player(-switch)?):[^>]*>/g, "");
+  map.note = String(map.note || "").replace(/\s*<(lightmap(-var|-glow|-shimmer)?|light-player(-switch)?|light-vignette)(:[^>]*)?>/g, "");
   let lightInfo = null;
   if (bp.light || decorLights.length) {
     const spec = bp.light || {};
     const lights = [...(spec.lights || []), ...decorLights];
-    const baked = bakeLight(map, { ambient: spec.ambient, lights }, { tileSize: project.system.tileSize || 48 });
+    for (const key of Object.keys(spec)) if (!["ambient", "lights", "windows", "shafts", "haze", "dapple", "occlusion", "vignette", "shimmer", "variable", "player"].includes(key)) throw new RmmzError(`light: unknown key "${key}". Known: ambient, lights, windows, shafts, haze, dapple, occlusion, vignette, shimmer, variable, player.`);
+    const baked = bakeLight(map, { ...spec, lights }, { tileSize: project.system.tileSize || 48 });
     const name = `light_map${String(mapId).padStart(3, "0")}`;
     project.pendingImages = project.pendingImages || new Map();
     project.pendingImages.set(`img/parallaxes/${name}.png`, baked.image);
@@ -691,6 +692,16 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
       if (variable < 1) throw new RmmzError(`light.variable: there is no variable named ${JSON.stringify(spec.variable)}.`);
     }
     map.note = (map.note ? map.note + " " : "") + `<lightmap:${name}>` + (variable ? ` <lightmap-var:${variable}>` : "");
+    if (baked.glow) {
+      project.pendingImages.set(`img/parallaxes/${name}_glow.png`, baked.glow);
+      map.note += ` <lightmap-glow:${name}_glow>`;
+      if (spec.shimmer ?? !!(spec.shafts || spec.haze)) map.note += " <lightmap-shimmer>";
+    }
+    if (spec.vignette) {
+      const v = spec.vignette === true ? 0.35 : Number(spec.vignette);
+      if (!(v > 0 && v <= 1)) throw new RmmzError("light.vignette: a strength from 0 to 1 (0.35 is a soft darkening of the screen's edges).");
+      map.note += ` <light-vignette:${v}>`;
+    }
     if (spec.player) {
       const p = typeof spec.player === "object" ? spec.player : { radius: spec.player === true ? 3 : Number(spec.player) };
       if (!(p.radius > 0)) throw new RmmzError("light.player: give a radius in tiles, or { radius, color, switch }.");
@@ -704,7 +715,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     }
     lightInfo = { name, lights: baked.lights, litShare: baked.litShare, variable };
     notes.push(`light: ${baked.lights} source(s) baked into img/parallaxes/${name}.png, ambient [${baked.ambient.join(",")}]; ${Math.round(baked.litShare * 100)}% of the open area receives light.${variable ? ` Strength follows variable #${variable} (0-255).` : ""}`);
-    if (!lights.length) warnings.push("light: no sources, so the map is only darkened evenly. Add \"lights\" or put \"light\" on lamp decorations.");
+    if (!lights.length && !spec.windows && !spec.shafts) warnings.push("light: no sources, so the map is only darkened evenly. Add \"lights\" or put \"light\" on lamp decorations.");
     else if (baked.litShare < 0.12 && Math.max(...baked.ambient) < 120) warnings.push(`light: only ${Math.round(baked.litShare * 100)}% of the open area is lit and the ambient level is low: most of the map will be near black. Add sources where people walk, or raise "ambient".`);
     if (bp.mood && bp.mood.tint) warnings.push("light and mood.tint both darken the map: the result is darker than either. Keep the light and drop the tint (weather can stay).");
     if (!project.plugins.some(p => p.name === LIGHT_PLUGIN && p.status)) warnings.push(`light: the game only shows the baked light with the helper plugin: rmmz plugin helper ${LIGHT_PLUGIN}. The static render shows it either way.`);

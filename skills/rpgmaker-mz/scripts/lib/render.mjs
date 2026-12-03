@@ -9,7 +9,7 @@
 import fs from "node:fs";
 import { Image, readPng } from "./png.mjs";
 import { RmmzError } from "./project.mjs";
-import { applyLight } from "./light.mjs";
+import { applyLight, applyGlow } from "./light.mjs";
 import { TILE, autotileKind, autotileShape, autotileType, makeAutotileId, floorShape, wallShape, waterfallShape, getTile, passableMask } from "./maps.mjs";
 
 // ---- autotile quarter tables ----------------------------------------------
@@ -659,6 +659,13 @@ export function renderMap(project, mapId, opts = {}) {
     const light = pending || (fs.existsSync(file) ? readPng(file) : null);
     if (light) applyLight(img, light, { margin, width: map.width * size, height: map.height * size });
     else notes.push(`The map's note names a light picture (${rel}) that does not exist.`);
+    const glowTag = /<lightmap-glow:\s*([^>]+?)\s*>/i.exec(map.note || "");
+    if (glowTag) {
+      const grel = `img/parallaxes/${glowTag[1]}.png`;
+      const gfile = project.path("img", "parallaxes", glowTag[1] + ".png");
+      const glow = (project.pendingImages && project.pendingImages.get(grel)) || (fs.existsSync(gfile) ? readPng(gfile) : null);
+      if (glow) applyGlow(img, glow, { margin, width: map.width * size, height: map.height * size });
+    }
   }
 
   if (opts.passability) {
