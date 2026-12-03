@@ -13,6 +13,7 @@ your tile notes call them.
 - [Furniture against walls](#furniture-against-walls)
 - [Exteriors: streets and buildings](#exteriors-streets-and-buildings)
 - [Baked light](#baked-light)
+- [Painted maps](#painted-maps)
 - [Light, night and weather](#light-night-and-weather)
 - [Solid objects and collision](#solid-objects-and-collision)
 - [Clutter that looks placed by a person](#clutter-that-looks-placed-by-a-person)
@@ -301,6 +302,46 @@ rmmz map build plan.json --render out.png
 
 Additive glow sprites (below) are still right for a small halo around a bright object.
 Do not use both for the same lamp.
+
+## Painted maps
+
+"Parallax mapping": the map is shown from pictures painted for it instead of from
+tiles, so it is not bound to the grid or to what the tileset has. The tiles stay in the
+map, invisible, and keep deciding collision, counters, bush and regions; events and
+characters are drawn as usual.
+
+```
+rmmz map layers 12 --out work/           work/map012_ground.png, work/map012_overlay.png
+... paint over them in an image editor, same size ...
+copy the results to img/parallaxes/ under the same names
+rmmz plugin helper RMMZ_ParallaxMap      once per project (adds code to the game: ask first)
+rmmz map layers 12 --use                 the map's note now names the pictures
+rmmz map render 12 --out check.png       the static render uses them too
+rmmz map layers 12 --clear               back to tiles
+```
+
+- **Build the map from tiles first**, as always: layout, walls, doors, collision,
+  events, light. The export is that map as two pictures, the starting point for the
+  paint-over: `ground` is everything the engine draws below characters (shadows
+  included), `overlay` is what it draws above them (the tiles the player walks
+  behind), on transparency.
+- What painting is for: breaking the grid (worn edges, puddles, cables, cracks, grime
+  where wall meets floor), blending floors, soft shadows, one-off props and signage
+  the tileset does not have. Keep walls, doors and furniture where the tiles have them:
+  the player collides with the tiles, not with the picture.
+- Events are not in the pictures. Decoration placed as events stays live (it can
+  animate, be picked up, glow). To paint an object in instead, remove its event and
+  keep a blocked tile under it.
+- The overlay is drawn where star tiles are: above characters of normal priority, below
+  events set to "above characters". Anything the player should walk behind (door frames,
+  tops of shelves, treetops, hanging signs) belongs there; `--overlay name` and
+  `--ground name` use other file names, and either picture works alone.
+- A picture is the whole map at full resolution (a 60x40 map of 48px tiles is
+  2880x1920). Past roughly 4000px on a side, split the area into several maps.
+- Baked light is multiplied over painted maps like over any other, so paint the place
+  in neutral light and let `light` do the night.
+- After changing the layout, change the tiles and export again, or repaint the part
+  that moved; `rmmz map check` and a playtest walk are still what prove the collision.
 
 ## Light, night and weather
 

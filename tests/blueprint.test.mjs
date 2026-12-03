@@ -545,3 +545,34 @@ test("moving lights: flicker on a decoration and a light the player carries", ()
     cleanup(root);
   }
 });
+
+test("painted maps: export layers, use pictures, back to tiles", () => {
+  const root = makeProject();
+  try {
+    paint(root);
+    fs.writeFileSync(path.join(root, "p.json"), JSON.stringify(ROOMS));
+    assert.equal(rmmz(root, "map", "build", path.join(root, "p.json")).status, 0);
+    const out = path.join(root, "work");
+    const ex = rmmz(root, "map", "layers", "3", "--out", out);
+    assert.equal(ex.status, 0, ex.stderr + ex.stdout);
+    assert.deepEqual(pngSize(path.join(out, "map003_ground.png")), { width: 20 * 48, height: 15 * 48 });
+    // nothing to use yet
+    assert.notEqual(rmmz(root, "map", "layers", "3", "--use").status, 0);
+    fs.mkdirSync(path.join(root, "img/parallaxes"), { recursive: true });
+    fs.copyFileSync(path.join(out, "map003_ground.png"), path.join(root, "img/parallaxes/map003_ground.png"));
+    const use = rmmz(root, "map", "layers", "3", "--use");
+    assert.equal(use.status, 0, use.stderr + use.stdout);
+    assert.match(use.stdout, /rmmz plugin helper RMMZ_ParallaxMap/);
+    assert.match(new Project(root).map(3).note, /<map-ground:map003_ground>/);
+    assert.equal(rmmz(root, "map", "render", "3", "--out", path.join(root, "r.png")).status, 0);
+    // a picture of the wrong size is refused
+    assert.equal(rmmz(root, "map", "render", "3", "--scale", "2", "--out", path.join(root, "img/parallaxes/wrong.png")).status, 0);
+    assert.match(rmmz(root, "map", "layers", "3", "--use", "--ground", "wrong").stderr, /needs 960x720px/);
+    assert.equal(rmmz(root, "map", "layers", "3", "--clear").status, 0);
+    assert.doesNotMatch(new Project(root).map(3).note, /map-ground/);
+    assert.equal(rmmz(root, "plugin", "helper", "RMMZ_ParallaxMap").status, 0);
+    assert.equal(rmmz(root, "plugin", "lint", "RMMZ_ParallaxMap").status, 0);
+  } finally {
+    cleanup(root);
+  }
+});

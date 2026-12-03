@@ -88,7 +88,11 @@ projetos e conversas em português.
 - `rmmz world build`: várias plantas num plano só, com as portas ligadas em pares, ida e
   volta, e o tile de chegada calculado.
 - Iluminação assada: fontes de luz na planta, paredes barram a luz, uma imagem
-  multiplicada sobre o mapa por um plugin auxiliar pequeno; força opcional por dia/noite.
+  multiplicada sobre o mapa por um plugin auxiliar pequeno; força opcional por dia/noite,
+  chamas que tremulam e uma luz que o jogador carrega.
+- Mapas pintados (parallax mapping): `rmmz map layers` exporta o mapa em imagens de chão e
+  sobreposição para pintar por cima e passa a exibir o mapa por elas, com os tiles
+  continuando a definir a colisão.
 - Objetos assentam no móvel que está embaixo (`"on": true`), alinhados pelos pixels.
 - Cômodos e portas como primitivas da planta, eventos interativos simples e flags de
   passabilidade no próprio plano, e um plugin auxiliar opcional de deslocamento em pixels

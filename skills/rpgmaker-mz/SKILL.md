@@ -189,7 +189,9 @@ You can build maps, including with a tileset the user hands you, but only by loo
 2. Write a blueprint: rooms and doors as rectangles, or a legend of characters and
    rows of text, plus furniture by coordinate. `rmmz map build plan.json --render
    out.png` turns it into tiles with autotile borders and wall shadows, and renders
-   the result. Light is part of the plan: `"light"` names the sources and the build bakes
+   the result. A finished map can be exported as ground and overlay
+   pictures to paint over and be shown from them (`rmmz map layers`, "Painted maps" in
+   `references/map-recipes.md`). Light is part of the plan: `"light"` names the sources and the build bakes
    light and darkness with walls stopping it. Several connected maps (a street and its interiors) go in one world
    plan: `rmmz world build plan.json` builds them and links their doors in pairs.
 3. Open the render, fix what is wrong, build again. Then `rmmz map check <id>` for
@@ -280,7 +282,7 @@ report the findings, and delete nothing without asking.
 | `references/event-commands.md` | Exact parameter layout of every event command code and movement command |
 | `references/database.md` | Database fields, traits, effects, scopes, damage formulas, troop events |
 | `references/map-design.md` | Building or redecorating a map: tileset catalogs, blueprints, renders, new tilesets, decoration objects, composition |
-| `references/map-recipes.md` | Multi-room interiors, doors, exteriors, lighting and weather, collision for big objects, clutter, people as decoration |
+| `references/map-recipes.md` | Multi-room interiors, doors, exteriors, baked and moving light, painted (parallax) maps, weather, collision for big objects, clutter, people as decoration |
 | `references/systems.md` | Clock and day/night, scheduled NPCs, timed actions, on-map enemies, limited stock, quest state, battle balance |
 | `references/maps-and-tiles.md` | Tile ids, layers, autotiles, passability flags, regions, creating and resizing maps |
 | `references/plugin-development.md` | Writing or porting a plugin |

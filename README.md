@@ -83,7 +83,10 @@ PASS: no errors.
 - `rmmz world build`: several blueprints in one plan with their doors linked in pairs,
   both ways, arrival tiles worked out.
 - Baked lighting: light sources in the blueprint, walls stop the light, one picture
-  multiplied over the map by a small helper plugin; optional day/night strength.
+  multiplied over the map by a small helper plugin; optional day/night strength, flames
+  that flicker and a light the player carries.
+- Painted maps (parallax mapping): `rmmz map layers` exports a map as ground and overlay
+  pictures to paint over, and shows the map from them while the tiles keep the collision.
 - Objects stand on the furniture under them (`"on": true`), aligned from the pixels.
 - Rooms and doors as blueprint primitives, simple interactive events and passability
   flags in the plan, an optional helper plugin for pixel offsets (clutter and seated

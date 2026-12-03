@@ -18,7 +18,7 @@ import { encodePng } from "./lib/png.mjs";
 
 const BOOLEAN_FLAGS = new Set([
   "json", "dry-run", "force", "info", "no-assets", "no-plugins", "help", "enable", "first", "last", "create",
-  "new-game", "tour", "advance", "headed", "all", "unused", "regions", "no-backup", "strict", "version", "allow-save", "regex", "raw", "grid", "passability", "no-events", "no-labels", "no-grid", "overwrite-newer", "runtime", "database", "split", "echo", "detail",
+  "new-game", "use", "clear", "tour", "advance", "headed", "all", "unused", "regions", "no-backup", "strict", "version", "allow-save", "regex", "raw", "grid", "passability", "no-events", "no-labels", "no-grid", "overwrite-newer", "runtime", "database", "split", "echo", "detail",
 ]);
 
 function parseArgs(argv) {
@@ -581,6 +581,53 @@ commands.map = async (project, { pos, flags }) => {
       const p = ev.pages[0];
       out(`  ${e.mark} #${e.id} "${e.name}" (${e.x},${e.y}) — ${ev.pages.length} page(s); page 1: ${summarizeList(p.list)}`);
     }
+    return;
+  }
+  if (sub === "layers") {
+    const render = await import("./lib/render.mjs");
+    const png = await import("./lib/png.mjs");
+    const base = `map${String(mapId).padStart(3, "0")}`;
+    const tagged = key => { const m = new RegExp(`<map-${key}:\\s*([^>]+?)\\s*>`, "i").exec(map.note || ""); return m ? m[1] : null; };
+    if (flags.clear) {
+      map.note = String(map.note || "").replace(/\s*<map-(ground|overlay):[^>]*>/g, "").trim();
+      project.markDirty(`Map${String(mapId).padStart(3, "0")}`);
+      commit(project, flags);
+      out(`Map #${mapId} is drawn from its tiles again. The pictures in img/parallaxes were left in place.`);
+      return;
+    }
+    if (flags.use) {
+      // point the map at pictures that already exist (after painting them)
+      const dir = project.path("img", "parallaxes");
+      const names = { ground: typeof flags.ground === "string" ? flags.ground : `${base}_ground`, overlay: typeof flags.overlay === "string" ? flags.overlay : `${base}_overlay` };
+      const size = project.system.tileSize || 48;
+      const tags = [];
+      for (const key of ["ground", "overlay"]) {
+        const file = path.join(dir, names[key] + ".png");
+        if (!fs.existsSync(file)) { if (flags[key]) throw new RmmzError(`img/parallaxes/${names[key]}.png does not exist.`); continue; }
+        const im = png.readPng(file);
+        if (im.width !== map.width * size || im.height !== map.height * size) throw new RmmzError(`img/parallaxes/${names[key]}.png is ${im.width}x${im.height}px; map #${mapId} needs ${map.width * size}x${map.height * size}px (${map.width}x${map.height} tiles of ${size}px).`);
+        tags.push(`<map-${key}:${names[key]}>`);
+      }
+      if (!tags.length) throw new RmmzError(`Neither img/parallaxes/${names.ground}.png nor ${names.overlay}.png exists. Export them first: rmmz map layers ${mapId} --out <dir>.`);
+      map.note = (String(map.note || "").replace(/\s*<map-(ground|overlay):[^>]*>/g, "").trim() + " " + tags.join(" ")).trim();
+      project.markDirty(`Map${String(mapId).padStart(3, "0")}`);
+      commit(project, flags);
+      out(`Map #${mapId} note: ${tags.join(" ")}`);
+      if (!project.plugins.some(p => p.name === "RMMZ_ParallaxMap" && p.status)) out("WARNING the game only shows these pictures with the helper plugin: rmmz plugin helper RMMZ_ParallaxMap (adds code to the game: ask first).");
+      out("The tiles stay in the map, invisible, and still decide collision. After moving a wall, change the tiles too (rmmz map check).");
+      return;
+    }
+    const dir = path.resolve(need(flags.out, "--out <dir> (or --use / --clear)"));
+    if (tagged("ground") || tagged("overlay")) out("NOTE this map is already shown from painted pictures; the export below is of its tiles, not of those pictures.");
+    const r = render.renderLayers(project, mapId);
+    fs.mkdirSync(dir, { recursive: true });
+    png.writePng(path.join(dir, `${base}_ground.png`), r.ground);
+    if (r.above) png.writePng(path.join(dir, `${base}_overlay.png`), r.overlay);
+    const data = { id: mapId, dir, ground: `${base}_ground.png`, overlay: r.above ? `${base}_overlay.png` : null, width: r.ground.width, height: r.ground.height };
+    if (flags.json) return data;
+    out(`${dir}: ${base}_ground.png${r.above ? ` and ${base}_overlay.png (${r.above} tile(s) drawn above characters)` : " (no tiles are drawn above characters, so no overlay)"}, ${r.ground.width}x${r.ground.height}px.`);
+    out("Events are not in the pictures: the game still draws them, between the two.");
+    out(`Paint over them keeping the size, put the results in img/parallaxes under the same names, then: rmmz map layers ${mapId} --use`);
     return;
   }
   if (sub === "render") {
@@ -1892,6 +1939,7 @@ Inspect
   info                                   project summary
   validate [--info] [--no-assets] [--no-plugins] [--only code,...]
   map list | map show <id> [--regions|--mode layer] | map tile <id> <x,y>
+  map layers <id> --out dir | --use [--ground name --overlay name] | --clear   painted maps: export the tiles as ground/overlay pictures, show the map from pictures, go back to tiles
   map render <id> --out file.png [--grid --passability --regions --scale 2 --crop x0,y0,x1,y1 --no-events --no-labels]
   map check <id> [--from x,y] [--runtime] [--picture f.png]   can every event be reached? --runtime asks the running game
   tileset list | tileset sheet <id> --out <dir> [--sheet B,C] [--scale 2] [--split]   labelled catalog pictures

@@ -497,6 +497,53 @@ export function characterInfo(project, name) {
  * Render a map to an image.
  * opts: { grid, labels, events, regions, passability, scale, parallax }
  */
+const SHADOW = [0, 0, 0, 128];
+const paintedTag = (map, key) => { const m = new RegExp(`<map-${key}:\\s*([^>]+?)\\s*>`, "i").exec(map.note || ""); return m ? m[1] : null; };
+
+/**
+ * The map's tiles as two pictures of the whole map, for painting over: "ground"
+ * (everything the engine draws below characters, shadows included) and "overlay"
+ * (the star tiles, which it draws above them), the latter on transparency.
+ * The RMMZ_ParallaxMap helper shows such pictures in place of the tiles.
+ */
+export function renderLayers(project, mapId) {
+  const map = project.map(mapId);
+  const tileset = project.table("tileset")[map.tilesetId];
+  if (!tileset) throw new RmmzError(`Map ${mapId} uses tileset #${map.tilesetId}, which does not exist.`);
+  const art = new TilesetArt(project, tileset);
+  const size = art.size;
+  const ground = new Image(map.width * size, map.height * size);
+  const overlay = new Image(map.width * size, map.height * size);
+  ground.fill(0, 0, ground.width, ground.height, [0, 0, 0, 255]);
+  if (map.parallaxName) {
+    const file = project.path("img", "parallaxes", map.parallaxName + ".png");
+    if (fs.existsSync(file)) {
+      const px = readPng(file);
+      for (let y = 0; y < ground.height; y += px.height) for (let x = 0; x < ground.width; x += px.width) ground.blit(px, 0, 0, Math.min(px.width, ground.width - x), Math.min(px.height, ground.height - y), x, y);
+    }
+  }
+  let above = 0;
+  for (let z = 0; z < 4; z++) {
+    for (let y = 0; y < map.height; y++) {
+      for (let x = 0; x < map.width; x++) {
+        const id = getTile(map, x, y, z);
+        if (!id) continue;
+        if (art.flag(id) & 0x10 && z >= 2) { art.draw(overlay, id, x * size, y * size); above++; }
+        else art.draw(ground, id, x * size, y * size);
+      }
+    }
+    if (z === 1) {
+      for (let y = 0; y < map.height; y++) {
+        for (let x = 0; x < map.width; x++) {
+          const bits = getTile(map, x, y, 4) & 0x0f;
+          for (let i = 0; i < 4; i++) if (bits & (1 << i)) ground.fill(x * size + (i % 2) * (size / 2), y * size + Math.floor(i / 2) * (size / 2), size / 2, size / 2, SHADOW);
+        }
+      }
+    }
+  }
+  return { ground, overlay, above, tileSize: size, width: map.width, height: map.height, missing: art.missing ? [...art.missing] : [] };
+}
+
 export function renderMap(project, mapId, opts = {}) {
   const map = project.map(mapId);
   const tileset = project.table("tileset")[map.tilesetId];
@@ -516,17 +563,28 @@ export function renderMap(project, mapId, opts = {}) {
     } else notes.push(`parallax img/parallaxes/${map.parallaxName}.png not found`);
   }
 
+  // painted maps (RMMZ_ParallaxMap): the pictures replace the tiles they were made from
+  const painted = {};
+  for (const key of ["ground", "overlay"]) {
+    const name = paintedTag(map, key);
+    if (!name) continue;
+    const file = project.path("img", "parallaxes", name + ".png");
+    if (fs.existsSync(file)) painted[key] = readPng(file);
+    else notes.push(`The map's note names a painted ${key} (img/parallaxes/${name}.png) that does not exist.`);
+  }
+  if (painted.ground) img.blit(painted.ground, 0, 0, Math.min(painted.ground.width, map.width * size), Math.min(painted.ground.height, map.height * size), margin, margin);
+
   const stars = [];
   for (let z = 0; z < 4; z++) {
     for (let y = 0; y < map.height; y++) {
       for (let x = 0; x < map.width; x++) {
         const id = getTile(map, x, y, z);
-        if (!id) continue;
+        if (!id || painted.ground) continue;
         if (art.flag(id) & 0x10 && z >= 2) stars.push([id, x, y]);
         else art.draw(img, id, margin + x * size, margin + y * size);
       }
     }
-    if (z === 1) {
+    if (z === 1 && !painted.ground) {
       // shadows sit between the ground layers and the upper tiles
       for (let y = 0; y < map.height; y++) {
         for (let x = 0; x < map.width; x++) {
@@ -590,6 +648,7 @@ export function renderMap(project, mapId, opts = {}) {
     }
   }
   for (const [id, x, y] of stars) art.draw(img, id, margin + x * size, margin + y * size);
+  if (painted.overlay) img.blit(painted.overlay, 0, 0, Math.min(painted.overlay.width, map.width * size), Math.min(painted.overlay.height, map.height * size), margin, margin);
 
   // baked light (the helper plugin multiplies the same picture over the map in game)
   const lightTag = /<lightmap:\s*([^>]+?)\s*>/i.exec(map.note || "");
