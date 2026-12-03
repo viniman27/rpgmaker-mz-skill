@@ -309,3 +309,90 @@ test("blueprint: \"on\" stands an object on the furniture in its cell", () => {
     cleanup(root);
   }
 });
+
+test("world build: several blueprints with their doors linked in pairs", () => {
+  const root = makeProject();
+  try {
+    paint(root);
+    const shop = structuredClone(ROOMS);
+    shop.new.name = "Shop";
+    shop.events = [{ name: "exit", x: 4, y: 14, trigger: "playerTouch" }, { name: "hatch", x: 14, y: 12, sheet: "Hero" }];
+    const yard = {
+      new: { name: "Yard", tileset: 1 }, size: [12, 10], ceiling: 5888, tiles: ROOMS.tiles, flags: { block: ["ceiling_kind", "wall_a"] },
+      rooms: [{ x: 1, y: 1, w: 10, h: 8, wall: "wall_a", floor: "floor_a" }],
+      events: [{ name: "shop_door", x: 5, y: 2, sheet: "Hero", text: "Open." }, { name: "loose", x: 8, y: 6 }],
+    };
+    fs.writeFileSync(path.join(root, "yard.json"), JSON.stringify(yard));
+    const plan = { maps: { shop, yard: "yard.json", old: 2 }, links: [["yard.shop_door", "shop.exit"], ["shop.hatch", "old@1,1,up"]] };
+    fs.writeFileSync(path.join(root, "plan.json"), JSON.stringify(plan));
+    const cli = rmmz(root, "world", "build", path.join(root, "plan.json"), "--render", path.join(root, "pics"));
+    assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+    assert.match(cli.stdout, /yard\.shop_door <-> shop\.exit/);
+    assert.match(cli.stdout, /shop\.hatch -> old@1,1,up/);
+    assert.match(cli.stdout, /one-way/);
+    assert.match(cli.stdout, /yard\.loose is not in "links" and does nothing/);
+    assert.ok(fs.existsSync(path.join(root, "pics", "yard.png")) && fs.existsSync(path.join(root, "pics", "shop.png")));
+
+    const p = new Project(root);
+    const id = n => p.mapInfos().find(i => i && i.name === n).id;
+    const ev = (m, n) => p.map(id(m)).events.find(e => e && e.name === n);
+    const t = list => list.find(c => c.code === 201).parameters;
+    // the yard door is on the wall face: people come out below it, facing down
+    assert.deepEqual(t(ev("Shop", "exit").pages[0].list), [0, id("Yard"), 5, 3, 2, 0]);
+    // the shop exit is on the bottom edge: people come in above it, facing up
+    assert.deepEqual(t(ev("Yard", "shop_door").pages[0].list), [0, id("Shop"), 4, 13, 8, 0]);
+    assert.deepEqual(ev("Yard", "shop_door").pages[0].list.map(c => c.code), [101, 401, 201, 0]);
+    assert.deepEqual(t(ev("Shop", "hatch").pages[0].list), [0, 2, 1, 1, 8, 0]);
+    // building again changes nothing and creates no extra maps
+    const before = fs.readFileSync(path.join(root, "data", `Map${String(id("Shop")).padStart(3, "0")}.json`), "utf8");
+    const count = p.mapIds().length;
+    assert.equal(rmmz(root, "world", "build", path.join(root, "plan.json")).status, 0);
+    assert.equal(new Project(root).mapIds().length, count);
+    assert.equal(fs.readFileSync(path.join(root, "data", `Map${String(id("Shop")).padStart(3, "0")}.json`), "utf8"), before);
+
+    fs.writeFileSync(path.join(root, "bad.json"), JSON.stringify({ maps: { shop }, links: [["shop.nope", "shop.exit"]] }));
+    const bad = rmmz(root, "world", "build", path.join(root, "bad.json"));
+    assert.notEqual(bad.status, 0);
+    assert.match(bad.stderr + bad.stdout, /has no entry named "nope"/);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("balance report and the move helpers inside run scripts", async () => {
+  const root = makeProject();
+  try {
+    const p = new Project(root);
+    assert.match((await analysis.balanceReport(p, {})).problems.join(" "), /no parameter curve/);
+    p.data("Classes")[1].params = [400, 50, 30, 20, 20, 20, 30, 30].map(v => [0, v, v + 10, v + 20]);
+    p.data("Skills")[1].damage = { critical: false, elementId: -1, formula: "a.atk * 4 - b.def * 2", type: 1, variance: 20 };
+    p.data("Enemies")[1].params = [200, 0, 25, 10, 10, 10, 10, 10];
+    const r = await analysis.balanceReport(p, {});
+    assert.equal(r.party[0].mhp, 400);
+    const slime = r.troops.find(t => t.troopId === 1);
+    assert.deepEqual([slime.enemyHp, slime.partyPerRound, slime.enemyPerRound, slime.roundsToWin, slime.verdict], [200, 120, 50, 1.7, "easy"]);
+    p.markDirty("Classes"); p.markDirty("Skills"); p.markDirty("Enemies"); p.save({ backup: false });
+    const cls = p.data("Classes")[1];
+    assert.equal(analysis.expForLevel(cls, 1), 0);
+    assert.ok(analysis.expForLevel(cls, 3) > analysis.expForLevel(cls, 2));
+    const cli = rmmz(root, "balance");
+    assert.equal(cli.status, 0, cli.stderr);
+    assert.match(cli.stdout, /^Party: /);
+
+    const script = path.join(root, "s.mjs");
+    fs.writeFileSync(script, `export default async ({ addEvent, move, list, log }) => {
+      const id = addEvent(1, { name: "walker", x: 3, y: 3, pages: [{}, { conditions: { selfSwitch: "A" }, list: [] },
+        { list: b => b.moveRoute("this", [move.awayFromPlayer(), ...move.times(2, move.up())]).text("a").text("b") }] });
+      const l = list({ mapId: 1, eventId: id, page: 3 });
+      move(l, l.findIndex(c => c.code === 101), l.findIndex(c => c.code === 101) + 1, l.length - 1);
+      log(id);
+    };`);
+    const run = rmmz(root, "run", script);
+    assert.equal(run.status, 0, run.stderr + run.stdout);
+    const ev = new Project(root).map(1).events.find(e => e && e.name === "walker");
+    assert.deepEqual(ev.pages[1].list, [{ code: 0, indent: 0, parameters: [] }]);
+    assert.deepEqual(ev.pages[2].list.filter(c => c.code === 401).map(c => c.parameters[0]), ["b", "a"]);
+  } finally {
+    cleanup(root);
+  }
+});

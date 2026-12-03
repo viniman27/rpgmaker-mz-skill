@@ -449,6 +449,8 @@ function toList(list) {
     list(b);
     return b.build();
   }
+  // a raw array: an empty one means "no commands", which still needs its terminator
+  if (Array.isArray(list) && !list.length) return new EventBuilder().build();
   return list;
 }
 

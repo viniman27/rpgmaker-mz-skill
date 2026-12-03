@@ -186,7 +186,8 @@ You can build maps, including with a tileset the user hands you, but only by loo
 2. Write a blueprint: rooms and doors as rectangles, or a legend of characters and
    rows of text, plus furniture by coordinate. `rmmz map build plan.json --render
    out.png` turns it into tiles with autotile borders and wall shadows, and renders
-   the result.
+   the result. Several connected maps (a street and its interiors) go in one world
+   plan: `rmmz world build plan.json` builds them and links their doors in pairs.
 3. Open the render, fix what is wrong, build again. Then `rmmz map check <id>` for
    reachability (`--runtime` asks the running game, which is the only correct answer
    when a plugin handles collision) and `rmmz playtest --map <id>,x,y --screenshot`
@@ -243,6 +244,16 @@ a playtest (autosave would otherwise overwrite the developer's own slot); `--all
 lifts that, so ask first. Look at the screenshots: a map can load without errors and
 still be visibly wrong. Details, limits and scripted checks are in `references/playtest.md`.
 
+## Systems and balance
+
+A mechanic that spans many events (a clock and time of day, people who keep hours,
+visible enemies, limited stock, quest stages) is built from named switches, variables
+and common events, with one common event as the only writer of its state.
+`references/systems.md` has tested patterns for these and the way to test their edges
+with a playtest script. For battles, `rmmz balance` evaluates the project's damage
+formulas for the party against every troop (rounds to win and lose, HP lost, levelling
+pace) and `rmmz playtest --battle <troop> --runs 10` measures the same in the engine.
+
 ## Before shipping
 
 `rmmz deploy-check` lists what should not go out or will break a build: backup and
@@ -261,6 +272,7 @@ report the findings, and delete nothing without asking.
 | `references/database.md` | Database fields, traits, effects, scopes, damage formulas, troop events |
 | `references/map-design.md` | Building or redecorating a map: tileset catalogs, blueprints, renders, new tilesets, decoration objects, composition |
 | `references/map-recipes.md` | Multi-room interiors, doors, exteriors, lighting and weather, collision for big objects, clutter, people as decoration |
+| `references/systems.md` | Clock and day/night, scheduled NPCs, timed actions, on-map enemies, limited stock, quest state, battle balance |
 | `references/maps-and-tiles.md` | Tile ids, layers, autotiles, passability flags, regions, creating and resizing maps |
 | `references/plugin-development.md` | Writing or porting a plugin |
 | `references/playtest.md` | `rmmz trace` and `rmmz playtest`: options, runners, scripted assertions, what to do when the game cannot run |

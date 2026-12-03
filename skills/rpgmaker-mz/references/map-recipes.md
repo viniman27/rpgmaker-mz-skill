@@ -18,6 +18,8 @@ your tile notes call them.
 - [People as decoration](#people-as-decoration)
 - [Off the grid: the offset helper](#off-the-grid-the-offset-helper)
 - [A street, worked through](#a-street-worked-through)
+- [Several maps in one plan](#several-maps-in-one-plan)
+- [Large maps](#large-maps)
 
 ## Rooms and doors in the blueprint
 
@@ -418,6 +420,83 @@ each property; a curb between pavement and road; the facade piece from the A5 sh
 pavement in front; a parked car with a ground footprint; one light with its pool; night
 and rain. What it still needs after the first render is everything that makes it a
 place: signs, bins, stains, people, something happening in the alley.
+
+## Several maps in one plan
+
+A district is a street and the interiors behind its doors. Building them one by one
+means working out each map's id and each arrival tile by hand, in both directions. A
+world plan names the blueprints and pairs their doors:
+
+```json
+{
+  "maps": {
+    "street": "street.json",
+    "bar":    "bar.json",
+    "clinic": "clinic.json",
+    "sewer":  14
+  },
+  "links": [
+    ["street.bar_door",    "bar.exit"],
+    ["street.clinic_door", "clinic.exit"],
+    ["bar.cellar_hatch",   "sewer@12,3,down"]
+  ]
+}
+```
+
+```
+rmmz world build district.json --render out/      builds every blueprint, links the doors, renders each map
+rmmz world                                        the resulting connection graph
+```
+
+- A map is a blueprint file (relative to the plan), an inline blueprint, or the id of an
+  existing map, which is left untouched.
+- A link end is `map.eventName`: an entry of that blueprint's `events`, which needs only
+  `name`, `x`, `y` and its look (`sheet`, `trigger`, `priority`); the plan supplies the
+  transfer. Both ends get one, each arriving next to the other door.
+- The arrival tile is the free walkable cell beside the door, tried below, above, left,
+  right, and the player faces away from the door: below a facade door on the street,
+  above an exit mat on the bottom edge of a room. When that guess is wrong (a door in a
+  side wall with furniture beside it), give the event `"arrive": [x, y, "left"]`.
+- `map@x,y[,direction]` is a bare arrival point, for an existing map or a one-way drop.
+  The build says the link is one-way.
+- Building again rebuilds the same maps (matched by name) and changes nothing if the
+  plans did not change, so iterate on one blueprint and rerun the whole plan.
+- Text or sound on a linked event plays before the transfer; a map's `mood` is undone
+  on the way out.
+
+Coherence is the part no tool checks. Before writing the blueprints, fix in one place:
+which door on the street belongs to which interior and that the interior fits behind
+that facade (a narrow shopfront does not open onto a hall); that the exit of an
+interior is on the side its street door faces; one palette of wall and floor kinds per
+building, reused for its rooms; one time of day for the whole district. After building,
+look at each pair of linked doors together and walk the loop: `rmmz playtest --script`
+with an `interact` or `walk` through every door and back.
+
+## Large maps
+
+One screen is about 17x13 tiles. A map of 60x40 is twelve screens, and what works for a
+room does not scale by itself.
+
+- **Plan in districts, not in cells.** Sketch blocks of roughly one screen each and give
+  every block a purpose and a landmark (a sign, a statue, a wreck, a lit shopfront)
+  that can be seen from the next block. Then detail block by block, rendering with
+  `--crop` to judge each at the scale the player sees.
+- **Lay the skeleton with the coarse tools**, then refine: `rooms` for buildings,
+  `rows`/`legend` for roads and ground, or `rmmz map paint` rectangles on an existing
+  map. Legend rows of sixty characters are easy to get wrong by one: check with
+  `--dry-run`, which prints the grid with a ruler.
+- **Routes first.** Decide the main route and the optional ones, make the main one
+  readable (wider, lit, a different ground kind), and check it with
+  `rmmz map check <id> --runtime --picture`: on a big map an accidental wall is easy to
+  miss in a render and obvious in the reachability picture.
+- **Do not fill evenly.** Dense clusters at landmarks and doors, sparse stretches
+  between; the same density everywhere reads as noise.
+- **Split when it stops being one place.** Interiors, a second district and anything
+  the player reaches through a door or a screen edge are separate maps in a world
+  plan. Events are the cost: a few hundred on one map is where the engine and the
+  editor both start to drag.
+- `rmmz playtest --map <id> --whole-map out.png` stitches the real in-game picture of a
+  map of any size; `rmmz map render <id> --scale 1` gives a quick overview.
 
 ## Clutter that looks placed by a person
 

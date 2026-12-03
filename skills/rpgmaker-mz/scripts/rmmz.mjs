@@ -17,7 +17,7 @@ import * as builder from "./lib/builder.mjs";
 
 const BOOLEAN_FLAGS = new Set([
   "json", "dry-run", "force", "info", "no-assets", "no-plugins", "help", "enable", "first", "last", "create",
-  "new-game", "tour", "advance", "headed", "all", "unused", "regions", "no-backup", "strict", "version", "allow-save", "regex", "raw", "grid", "passability", "no-events", "no-labels", "no-grid", "overwrite-newer", "runtime", "database", "split", "echo",
+  "new-game", "tour", "advance", "headed", "all", "unused", "regions", "no-backup", "strict", "version", "allow-save", "regex", "raw", "grid", "passability", "no-events", "no-labels", "no-grid", "overwrite-newer", "runtime", "database", "split", "echo", "detail",
 ]);
 
 function parseArgs(argv) {
@@ -1005,8 +1005,55 @@ commands.trace = async (project, { pos, flags }) => {
   out("This is a static simulation of flow and state. Timing, movement, plugins and anything visual need a real playtest.");
 };
 
-commands.world = async (project, { flags }) => {
+commands.world = async (project, { pos, flags }) => {
   const { worldGraph } = await import("./lib/analysis.mjs");
+  if (pos[0] === "build") {
+    const design = await import("./lib/design.mjs");
+    const file = path.resolve(need(pos[1], "world plan file (.json)"));
+    let plan;
+    try {
+      plan = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    } catch (e) {
+      throw new RmmzError(`Cannot read world plan ${file}: ${e.message}`);
+    }
+    const r = design.buildWorld(project, plan, { baseDir: path.dirname(file) });
+    const pictures = [];
+    if (flags.render) {
+      const render = await import("./lib/render.mjs");
+      const png = await import("./lib/png.mjs");
+      fs.mkdirSync(path.resolve(flags.render), { recursive: true });
+      for (const m of r.maps) {
+        const f = path.join(path.resolve(flags.render), m.key + ".png");
+        png.writePng(f, render.renderMap(project, m.mapId, { grid: false, labels: true }).image);
+        pictures.push(f);
+      }
+    }
+    const reach = {};
+    for (const m of r.maps) {
+      const c = design.reachability(project, m.mapId, m.entry ? { from: m.entry } : {});
+      reach[m.key] = { starts: c.starts.length, unreachable: c.unreachable, isolated: c.isolated };
+    }
+    const g = worldGraph(project);
+    const res = commit(project, flags);
+    if (flags.json) return { ...r, reachability: reach, pictures, ...res };
+    for (const m of r.maps) {
+      out(`${m.key}: map #${m.mapId} "${m.name}" ${m.width}x${m.height}, tileset #${m.tilesetId}${m.built ? (m.created ? " (created)" : " (rebuilt)") : " (existing, untouched)"}`);
+      for (const w of m.warnings) out(`    WARNING ${w}`);
+      const c = reach[m.key];
+      if (!c.starts) out("    reachability not checked: nothing leads into this map and it has no entry");
+      else if (c.unreachable.length) out(`    WARNING unreachable from the way in: ${c.unreachable.map(e => `"${e.name}" (${e.x},${e.y})`).join(", ")}`);
+    }
+    for (const l of r.links) out(`  ${l.a} ${l.twoWay ? "<->" : "->"} ${l.b}   (arrive at ${l.arriveB.slice(0, 2).join(",")} / ${l.arriveA.slice(0, 2).join(",")})`);
+    for (const w of r.warnings) out(`  WARNING ${w}`);
+    const ids = new Set(r.maps.map(m => m.mapId));
+    const cut = g.maps.filter(m => ids.has(m.id) && m.reachable === false).map(m => project.label("map", m.id));
+    if (cut.length) out(`  NOTE not reachable from the player's start map yet: ${cut.join(", ")}. Link one of them to the rest of the game, or move the start (rmmz db set system ...).`);
+    const sets = new Set(r.maps.map(m => m.tilesetId));
+    if (sets.size > 1) out(`  NOTE ${sets.size} different tilesets in one plan (${[...sets].map(t => "#" + t).join(", ")}): normal for inside/outside, but check that a door looks the same from both sides.`);
+    if (pictures.length) out(`  Rendered: ${pictures.join(", ")} - look at every one, and at each pair of linked doors together.`);
+    out("  Walk it for real: rmmz playtest --tour, or a script that goes through each door and back.");
+    return;
+  }
   const g = worldGraph(project);
   if (flags.json) return g;
   const name = id => project.label("map", id);
@@ -1084,6 +1131,21 @@ commands["deploy-check"] = async (project, { flags }) => {
     if (flags.json) return { ok: problems === 0, findings };
     for (const f of findings) out(`${f.level === "problem" ? "PROBLEM" : "review "} ${f.what}\n        ${f.detail}`);
     out(`${problems} problem(s), ${findings.length - problems} thing(s) to review before deploying. Run \`rmmz validate\` and \`rmmz playtest --tour\` as well: this command looks at packaging, not at whether the game works.`);
+};
+
+commands.balance = async (project, { flags }) => {
+    const { balanceReport } = await import("./lib/analysis.mjs");
+    const list = v => String(v).split(",").map(n => int(n.trim(), "id"));
+    const r = await balanceReport(project, { level: flags.level ? int(flags.level, "--level") : undefined, party: flags.party ? list(flags.party) : undefined, troops: flags.troop ? list(flags.troop) : undefined });
+    if (flags.json) return r;
+    out("Party: " + r.party.map(p => `${p.name} Lv${p.level} (HP ${p.mhp}, ATK ${p.atk}, DEF ${p.def}, MAT ${p.mat}, MDF ${p.mdf}, AGI ${p.agi})`).join("; "));
+    out("troop                          enemyHP  dmg/round  taken/round  win in  lose in  HP lost  EXP  gold  fights/level  verdict");
+    for (const t of r.troops) {
+      out(`${(`#${t.troopId} ${t.name}`).slice(0, 30).padEnd(30)} ${String(t.enemyHp).padStart(7)}  ${String(t.partyPerRound).padStart(9)}  ${String(t.enemyPerRound).padStart(11)}  ${String(t.roundsToWin ?? "never").padStart(6)}  ${String(t.roundsToLose ?? "never").padStart(7)}  ${(Math.round(t.hpLostShare * 100) + "%").padStart(7)}  ${String(t.exp).padStart(3)}  ${String(t.gold).padStart(4)}  ${String(t.battlesPerLevel ?? "-").padStart(12)}  ${t.verdict}`);
+      if (flags.detail) out(`      ${t.best.join("; ")}`);
+    }
+    for (const p of r.problems) out(`NOTE ${p}`);
+    out("Arithmetic from the damage formulas at these levels: no states, buffs, elements, misses, criticals, healing or enemy AI conditions. Use it to spot numbers that are plainly off (never, one-round, loses the exchange), then confirm in the engine: rmmz playtest --battle <troop> --runs 10 [--level N]. Options: --level N, --party 1,2,3, --troop 4,5, --detail.");
 };
 
 commands.notes = async (project, { pos, flags }) => {
@@ -1517,7 +1579,8 @@ commands.run = async (project, { pos, flags }) => {
     maps, ops, plugins,
     /** Command list at an address: {mapId,eventId,page} | {commonEventId} | {troopId,page} */
     list: where => ops.resolveList(project, where).list,
-    insert: ops.insertCommands, append: ops.appendCommands, remove: ops.removeCommands, replace: ops.replaceCommands, move: ops.moveCommands,
+    insert: ops.insertCommands, append: ops.appendCommands, remove: ops.removeCommands, replace: ops.replaceCommands, // "move" is both the route-step helpers (move.up()) and the list operation (move(list, from, to, before))
+    move: Object.assign((...a) => ops.moveCommands(...a), builder.move), moveCommands: ops.moveCommands,
     findEvent: (mapId, name) => ops.findEvent(project, mapId, name),
     /** Replace a whole list with freshly built commands. */
     setList: (where, content) => {
@@ -1552,7 +1615,15 @@ commands.playtest = async (project, { flags }) => {
   if (flags.script || flags.battle) {
     const file = path.resolve(flags.script || "battle.json");
     let steps;
-    if (flags.battle) steps = [{ battle: int(flags.battle, "--battle"), canEscape: false }];
+    const battleRuns = flags.battle ? Math.max(1, Math.min(50, flags.runs ? int(flags.runs, "--runs") : 1)) : 0;
+    if (flags.battle) {
+      const lv = flags.level ? int(flags.level, "--level") : 0;
+      steps = [];
+      for (let i = 0; i < battleRuns; i++) {
+        steps.push({ eval: `window.__rmmzLv = window.__rmmzLv || $gameParty.members().map(a => a.level); $gameParty.members().forEach((a, i) => { a.changeLevel(${lv || "window.__rmmzLv[i]"}, false); a.recoverAll(); }); "party at full health, level " + $gameParty.members().map(a => a.level).join("/")` });
+        steps.push({ battle: int(flags.battle, "--battle"), canEscape: false });
+      }
+    }
     else {
       try {
         steps = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
@@ -1590,6 +1661,15 @@ commands.playtest = async (project, { flags }) => {
       if (s.error) out(`        ERROR ${s.error}`);
     }
     if (!result.completed) out(`Stopped after step ${result.steps.length} of ${steps.length}.`);
+    if (battleRuns > 1) {
+      const fights = result.steps.filter(s => s.kind === "battle" && s.result && s.result.outcome);
+      const wins = fights.filter(f => f.result.outcome === "win");
+      const mean = a => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+      const left = wins.map(f => mean(f.result.party.map(p => p.hp / p.mhp)));
+      const downs = wins.map(f => f.result.party.filter(p => p.hp === 0).length);
+      out(`${fights.length} auto-battle(s) against troop #${flags.battle}: ${wins.length} won (${Math.round((wins.length / Math.max(1, fights.length)) * 100)}%), ${mean(fights.map(f => f.result.turns)).toFixed(1)} turns on average${wins.length ? `, ${Math.round(mean(left) * 100)}% of the party's HP left after a win (worst ${Math.round(Math.min(...left) * 100)}%), ${mean(downs).toFixed(1)} member(s) down per win` : ""}.`);
+      out("Auto-battle attacks with whatever the engine's auto-battle picks; a player who heals and focuses does better. Compare with the arithmetic view: rmmz balance.");
+    }
     for (const e of session.errors) out(`ERROR [${e.type}]${e.context ? ` (${e.context})` : ""} ${e.message}`);
     out(ok ? "PASS" : "FAIL");
     return;
@@ -1744,6 +1824,7 @@ Inspect
   switch list [--all|--unused] | variable list [--all|--unused]
   refs <kind> <id> | refs asset <folder/name> | refs plugin <name> [command]
   world                                  map connection graph: unreachable maps, dead ends, one-way and broken links
+  world build <plan.json> [--render dir] build several blueprints and connect their doors in pairs (references/map-recipes.md)
   notes [key]                            notetags in use (per-entry plugin configuration), or every use of one
   deploy-check                           leftovers, debug settings, unlisted maps, missing/unused assets before shipping
   tileset used <id> [--out f.png]        which tiles the project's maps already use (its own vocabulary)
@@ -1789,7 +1870,8 @@ Test
            [--runner auto|nwjs|browser] [--nwjs path] [--browser path] [--headed] [--timeout sec]
            [--allow-save]                 (by default the game cannot write save files during a playtest)
   playtest --script steps.json           scripted run: transfer, set state, interact with events, choose, walk, battle, saveLoad, expect
-  playtest --battle <troopId>            fight a troop on auto-battle and report outcome, turns and party HP
+  playtest --battle <troopId> [--runs N --level L]   fight a troop on auto-battle (N times: win rate, turns, HP left)
+  balance [--level N --party ids --troop ids --detail]   every troop against the party, from the damage formulas
 
 Other
   doc commands                           print the generated event-command reference

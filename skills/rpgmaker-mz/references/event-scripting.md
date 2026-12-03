@@ -40,7 +40,7 @@ export default async (api) => { ... }
 | `findEvent(mapId, name)` | The event object with that exact name, or `null` |
 | `list(where)` | The live command array at an address |
 | `setList(where, content)` | Replace a whole list |
-| `insert(list, index, content)`, `append(list, content)`, `remove(list, from, to)`, `replace(list, from, to, content)`, `move(list, from, to, before)` | List surgery |
+| `insert(list, index, content)`, `append(list, content)`, `remove(list, from, to)`, `replace(list, from, to, content)`, `move(list, from, to, before)` | List surgery. `move` is also the route-step helper object (`move.up()`); `moveCommands` is the list operation under an unambiguous name |
 | `ops` | `ops.allocate`, `ops.setName`, `ops.dbAdd`, `ops.dbRow`, `ops.setPath`, `ops.exportText`, ... |
 | `maps` | `maps.getEvent`, `maps.moveEvent`, `maps.removeEvent`, `maps.paintRect`, `maps.resizeMap`, `maps.createMap`, ... |
 | `plugins` | Header parsing and parameter encode/decode |

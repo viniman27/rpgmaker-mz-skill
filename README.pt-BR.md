@@ -85,6 +85,9 @@ projetos e conversas em português.
   são gerados.
 - Renderiza qualquer mapa em PNG sem rodar o jogo; o resultado bate com o desenho de
   tiles do motor (as tabelas de autotile são conferidas contra as do próprio motor).
+- `rmmz world build`: várias plantas num plano só, com as portas ligadas em pares, ida e
+  volta, e o tile de chegada calculado.
+- Objetos assentam no móvel que está embaixo (`"on": true`), alinhados pelos pixels.
 - Cômodos e portas como primitivas da planta, eventos interativos simples e flags de
   passabilidade no próprio plano, e um plugin auxiliar opcional de deslocamento em pixels
   (tralha e figuras sentadas fora da grade).
@@ -98,6 +101,10 @@ projetos e conversas em português.
   contra um commit do git ou um backup.
 - `rmmz plugin conflicts`: métodos do motor que um plugin substitui depois de outro tê-los alterado.
 - `rmmz fix`: corrige os achados que têm uma única resposta certa.
+- `rmmz balance`: cada tropa contra o grupo pelas fórmulas de dano do projeto;
+  `playtest --battle <tropa> --runs N` mede o mesmo no motor.
+- Padrões testados para relógio, agenda de NPCs, inimigos visíveis, estoque e missões
+  (`references/systems.md`).
 - `rmmz deploy-check`: sobras, configurações de desenvolvimento, mapas fora da lista e
   problemas de assets antes de publicar. `rmmz notes`: as notetags em uso.
   `rmmz map register`: adota um arquivo de mapa que o editor não lista.

@@ -80,6 +80,9 @@ PASS: no errors.
   borders, wall shadows, regions and animated decoration objects are generated.
 - Render any map to PNG without running the game; the output matches the engine's
   tile drawing (the autotile tables are checked against the engine's own).
+- `rmmz world build`: several blueprints in one plan with their doors linked in pairs,
+  both ways, arrival tiles worked out.
+- Objects stand on the furniture under them (`"on": true`), aligned from the pixels.
 - Rooms and doors as blueprint primitives, simple interactive events and passability
   flags in the plan, an optional helper plugin for pixel offsets (clutter and seated
   figures off the grid).
@@ -93,6 +96,10 @@ PASS: no errors.
   a git commit or a backup.
 - `rmmz plugin conflicts`: engine methods that one plugin replaces after another changed them.
 - `rmmz fix`: repairs the findings that have exactly one right answer.
+- `rmmz balance`: every troop against the party from the project's damage formulas;
+  `playtest --battle <troop> --runs N` measures the same in the engine.
+- Tested patterns for clocks, schedules, visible enemies, stock and quests
+  (`references/systems.md`).
 - `rmmz deploy-check`: leftovers, development settings, unlisted maps and asset problems
   before shipping. `rmmz notes`: the notetags in use. `rmmz map register`: adopt a map file
   the editor does not list.

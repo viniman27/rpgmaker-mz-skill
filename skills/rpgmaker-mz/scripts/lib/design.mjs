@@ -930,3 +930,122 @@ export function flagImpact(project, tilesetId, ids) {
 }
 
 export { mapFileName };
+
+// ---- several maps at once --------------------------------------------------
+
+/**
+ * Build a set of blueprints and connect their doors in pairs.
+ * plan: { maps: { key: "file.json" | blueprint | existingMapId }, links: [[end, end], ...] }
+ * An end is "key.eventName" (an entry of that blueprint's "events") or "key@x,y[,dir]"
+ * (a bare arrival point: nothing there leads back, so the link is one-way).
+ */
+export function buildWorld(project, plan, { baseDir = "." } = {}) {
+  if (!plan || typeof plan.maps !== "object" || !Object.keys(plan.maps).length) throw new RmmzError('A world plan needs "maps": { name: "blueprint.json", ... }.');
+  const entries = {};
+  for (const [key, value] of Object.entries(plan.maps)) {
+    if (/[.@]/.test(key)) throw new RmmzError(`maps: the name ${JSON.stringify(key)} may not contain "." or "@".`);
+    if (Number.isInteger(value)) {
+      if (!project.mapInfos()[value]) throw new RmmzError(`maps.${key}: map #${value} does not exist.`);
+      entries[key] = { key, mapId: value, bp: null };
+    } else if (typeof value === "string") {
+      const file = path.resolve(baseDir, value);
+      let bp;
+      try {
+        bp = JSON.parse(fs.readFileSync(file, "utf8").replace(/^﻿/, ""));
+      } catch (e) {
+        throw new RmmzError(`maps.${key}: cannot read ${file}: ${e.message}`);
+      }
+      entries[key] = { key, bp, dir: path.dirname(file) };
+    } else if (value && typeof value === "object") entries[key] = { key, bp: structuredClone(value), dir: baseDir };
+    else throw new RmmzError(`maps.${key}: give a blueprint file, a blueprint object or an existing map id.`);
+  }
+  const parseEnd = (text, where) => {
+    const s = String(text);
+    let m = /^([^.@]+)\.(.+)$/.exec(s);
+    if (m) {
+      const entry = entries[m[1]];
+      if (!entry) throw new RmmzError(`${where}: there is no map named "${m[1]}" in this plan (have: ${Object.keys(entries).join(", ")}).`);
+      if (!entry.bp) throw new RmmzError(`${where}: "${m[1]}" is an existing map, not a blueprint; point at it with "${m[1]}@x,y".`);
+      const ev = (entry.bp.events || []).find(e => e.name === m[2]);
+      if (!ev) throw new RmmzError(`${where}: blueprint "${m[1]}" has no entry named "${m[2]}" in "events" (has: ${(entry.bp.events || []).map(e => e.name).join(", ") || "none"}).`);
+      return { entry, ev, text: s };
+    }
+    m = /^([^.@]+)@(\d+),(\d+)(?:,(\w+))?$/.exec(s);
+    if (m) {
+      const entry = entries[m[1]];
+      if (!entry) throw new RmmzError(`${where}: there is no map named "${m[1]}" in this plan.`);
+      return { entry, point: [Number(m[2]), Number(m[3]), m[4] || "retain"], text: s };
+    }
+    throw new RmmzError(`${where}: ${JSON.stringify(text)} is not "map.eventName" or "map@x,y".`);
+  };
+  const links = (plan.links || []).map((l, i) => {
+    if (!Array.isArray(l) || l.length !== 2) throw new RmmzError(`links[${i}]: a link is a pair, e.g. ["street.bar_door", "bar.exit"].`);
+    const a = parseEnd(l[0], `links[${i}][0]`);
+    const b = parseEnd(l[1], `links[${i}][1]`);
+    if (!a.ev && !b.ev) throw new RmmzError(`links[${i}]: at least one end must be an event ("map.eventName").`);
+    return { a, b };
+  });
+  const usedEvents = new Map();
+  for (const [i, l] of links.entries()) {
+    for (const end of [l.a, l.b]) {
+      if (!end.ev) continue;
+      if (usedEvents.has(end.ev)) throw new RmmzError(`links[${i}]: ${end.text} is already linked by links[${usedEvents.get(end.ev)}]; a door leads to one place.`);
+      usedEvents.set(end.ev, i);
+    }
+  }
+
+  // Pass 1: build everything so that every map has an id and its final tiles.
+  for (const ev of usedEvents.keys()) {
+    delete ev.transferTo;
+    if (!ev.commands) ev.commands = [];
+  }
+  const built = {};
+  for (const e of Object.values(entries)) {
+    if (e.bp) built[e.key] = buildBlueprint(project, e.bp, { baseDir: e.dir });
+    e.mapId = e.bp ? built[e.key].mapId : e.mapId;
+  }
+  // Where does somebody coming through a door stand? Next to it, facing away from it.
+  const warnings = [];
+  const arrival = end => {
+    if (end.point) return end.point;
+    const ev = end.ev;
+    if (Array.isArray(ev.arrive)) return [ev.arrive[0], ev.arrive[1], ev.arrive[2] || "retain"];
+    const map = project.map(end.entry.mapId);
+    const flags = project.table("tileset")[map.tilesetId]?.flags || [];
+    const taken = new Set((map.events || []).filter(Boolean).filter(o => !(o.x === ev.x && o.y === ev.y)).map(o => `${o.x},${o.y}`));
+    for (const [dx, dy, dir] of [[0, 1, "down"], [0, -1, "up"], [-1, 0, "left"], [1, 0, "right"]]) {
+      const x = ev.x + dx, y = ev.y + dy;
+      if (inBounds(map, x, y) && passableMask(map, flags, x, y) !== 0 && !taken.has(`${x},${y}`)) return [x, y, dir];
+    }
+    warnings.push(`${end.text}: no free walkable cell next to (${ev.x},${ev.y}); arrivals land on the door itself. Give the event "arrive": [x, y, "down"].`);
+    return [ev.x, ev.y, "retain"];
+  };
+  const report = [];
+  for (const l of links) {
+    const atA = arrival(l.a);
+    const atB = arrival(l.b);
+    if (l.a.ev) l.a.ev.transferTo = [l.b.entry.mapId, atB[0], atB[1], atB[2]];
+    if (l.b.ev) l.b.ev.transferTo = [l.a.entry.mapId, atA[0], atA[1], atA[2]];
+    report.push({ a: l.a.text, b: l.b.text, twoWay: !!(l.a.ev && l.b.ev), arriveA: atA, arriveB: atB });
+    if (!(l.a.ev && l.b.ev)) warnings.push(`${l.a.text} -> ${l.b.text} is one-way: the other end is a bare point. Fine for a drop or a cutscene exit; otherwise link two events.`);
+  }
+  for (const ev of usedEvents.keys()) if (Array.isArray(ev.commands) && !ev.commands.length) delete ev.commands;
+  // Pass 2: the same blueprints again, now with every door knowing where it leads.
+  for (const e of Object.values(entries)) {
+    if (!e.bp) continue;
+    const again = buildBlueprint(project, e.bp, { baseDir: e.dir });
+    built[e.key] = { ...again, created: built[e.key].created };
+  }
+  // Doors of the plan that lead nowhere, and neighbours that will not look like neighbours.
+  for (const e of Object.values(entries)) {
+    if (!e.bp) continue;
+    for (const ev of e.bp.events || []) {
+      if (!usedEvents.has(ev) && !ev.text && !ev.transferTo && !ev.commands) warnings.push(`${e.key}.${ev.name} is not in "links" and does nothing.`);
+    }
+  }
+  return {
+    maps: Object.values(entries).map(e => ({ key: e.key, mapId: e.mapId, name: project.mapInfos()[e.mapId]?.name, built: !!e.bp, created: !!built[e.key]?.created, width: project.map(e.mapId).width, height: project.map(e.mapId).height, tilesetId: project.map(e.mapId).tilesetId, warnings: built[e.key]?.warnings || [], notes: built[e.key]?.notes || [], entry: e.bp?.entry })),
+    links: report,
+    warnings,
+  };
+}

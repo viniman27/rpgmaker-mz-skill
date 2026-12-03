@@ -687,3 +687,112 @@ export async function pluginCheck(project, name, header) {
   }
   return result;
 }
+
+// ---- battle balance, from the database --------------------------------------
+
+const PARAM_KEYS = ["mhp", "mmp", "atk", "def", "mat", "mdf", "agi", "luk"];
+
+/** Total EXP needed to reach a level, as Game_Actor.expForLevel computes it. */
+export function expForLevel(cls, level) {
+  const [basis, extra, accA, accB] = cls.expParams;
+  return Math.round((basis * Math.pow(level - 1, 0.9 + accA / 250) * level * (level + 1)) / (6 + Math.pow(level, 2) / 50 / accB) + (level - 1) * extra);
+}
+
+/**
+ * Arithmetic view of every troop against a party: expected damage both ways from
+ * the damage formulas, rounds to win and to lose, rewards and levelling pace.
+ * It ignores states, buffs, elements, misses, criticals, AI conditions and healing:
+ * a first sieve for numbers that are plainly off, not a prediction.
+ */
+export async function balanceReport(project, { level, party, troops } = {}) {
+  const vm = await import("node:vm");
+  const actors = project.data("Actors");
+  const classes = project.data("Classes");
+  const skills = project.data("Skills");
+  const enemies = project.data("Enemies");
+  const weapons = project.data("Weapons");
+  const armors = project.data("Armors");
+  const sys = project.system;
+  const ids = (party && party.length ? party : sys.partyMembers || []).filter(id => actors[id]);
+  if (!ids.length) throw new RmmzError("No party: the starting party is empty. Pass --party 1,2,3.");
+  const problems = [];
+  const evalFormula = (formula, a, b, where) => {
+    try {
+      const v = new Proxy([], { get: (t, k) => (typeof k === "string" && /^\d+$/.test(k) ? 0 : t[k]) });
+      const value = vm.runInNewContext(`(${formula})`, { a, b, v, Math }, { timeout: 200 });
+      return Number.isFinite(value) ? Math.max(0, value) : 0;
+    } catch (e) {
+      const text = `${where}: formula ${JSON.stringify(formula)} cannot be evaluated here (${e.message.split("\n")[0]})`;
+      if (!problems.includes(text)) problems.push(text);
+      return 0;
+    }
+  };
+  const battler = (params, extra) => ({ ...Object.fromEntries(PARAM_KEYS.map((k, i) => [k, params[i]])), hp: params[0], mp: params[1], tp: 0, ...extra });
+  const partyStats = ids.map(id => {
+    const actor = actors[id];
+    const cls = classes[actor.classId];
+    const lv = Math.max(1, Math.min(actor.maxLevel || 99, level || actor.initialLevel || 1));
+    const params = PARAM_KEYS.map((_, i) => Number(cls.params?.[i]?.[lv]) || 0);
+    if (!params[0]) problems.push(`Class #${cls.id} has no parameter curve for level ${lv}: ${actor.name} counts as 0 HP here.`);
+    (actor.equips || []).forEach((itemId, slot) => {
+      const item = slot === 0 ? weapons[itemId] : armors[itemId];
+      if (item && item.params) item.params.forEach((v, i) => (params[i] += v));
+    });
+    const known = new Set([1, ...(cls.learnings || []).filter(l => l.level <= lv).map(l => l.skillId)]);
+    for (const t of [...(actor.traits || []), ...(cls.traits || [])]) if (t.code === 43) known.add(t.dataId);
+    return { id, name: actor.name, level: lv, cls, params, b: battler(params, { level: lv }), skills: [...known].map(s => skills[s]).filter(Boolean) };
+  });
+  const hpDamage = s => s.damage && (s.damage.type === 1 || s.damage.type === 5) && s.damage.formula;
+  const rows = [];
+  const allTroops = project.data("Troops");
+  for (const troop of allTroops) {
+    if (!troop || !troop.members.length) continue;
+    if (troops && troops.length && !troops.includes(troop.id)) continue;
+    const foes = troop.members.map(m => enemies[m.enemyId]).filter(Boolean);
+    if (!foes.length) continue;
+    const foeStats = foes.map(e => ({ e, b: battler(e.params || [], { level: 1 }) }));
+    const avgFoe = foeStats.reduce((best, f) => (f.e.params[0] > best.e.params[0] ? f : best));
+    // party damage per round: each member uses the best thing they can afford
+    let partyPerRound = 0;
+    const used = [];
+    for (const p of partyStats) {
+      let best = { dmg: 0, name: "-" };
+      for (const s of p.skills) {
+        if (!hpDamage(s) || s.mpCost > p.params[1]) continue;
+        const targets = s.scope === 2 ? foes.length : 1;
+        const dmg = targets === 1 ? evalFormula(s.damage.formula, p.b, avgFoe.b, `Skill #${s.id}`) : foeStats.reduce((sum, f) => sum + evalFormula(s.damage.formula, p.b, f.b, `Skill #${s.id}`), 0);
+        const total = dmg * Math.max(1, s.repeats || 1);
+        if (total > best.dmg) best = { dmg: total, name: s.name };
+      }
+      partyPerRound += best.dmg;
+      used.push(`${p.name}: ${best.name} ${Math.round(best.dmg)}`);
+    }
+    // enemy damage per round: rating-weighted mean of each enemy's damaging actions
+    let foesPerRound = 0;
+    const avgActor = partyStats.reduce((best, p) => (p.params[3] < best.params[3] ? p : best));
+    for (const f of foeStats) {
+      const acts = (f.e.actions || []).map(a => ({ a, s: skills[a.skillId] })).filter(x => x.s);
+      const weight = acts.reduce((sum, x) => sum + (x.a.rating || 1), 0) || 1;
+      for (const x of acts) {
+        if (!hpDamage(x.s)) continue;
+        const one = evalFormula(x.s.damage.formula, f.b, avgActor.b, `Skill #${x.s.id}`) * Math.max(1, x.s.repeats || 1);
+        foesPerRound += one * (x.s.scope === 8 ? partyStats.length : 1) * ((x.a.rating || 1) / weight);
+      }
+    }
+    const foeHp = foes.reduce((s, e) => s + (e.params?.[0] || 0), 0);
+    const partyHp = partyStats.reduce((s, p) => s + p.params[0], 0);
+    const toWin = partyPerRound > 0 ? foeHp / partyPerRound : Infinity;
+    const toLose = foesPerRound > 0 ? partyHp / foesPerRound : Infinity;
+    const exp = foes.reduce((s, e) => s + e.exp, 0);
+    const lead = partyStats[0];
+    const need = lead.level < (actors[lead.id].maxLevel || 99) ? expForLevel(lead.cls, lead.level + 1) - expForLevel(lead.cls, lead.level) : 0;
+    const hpLost = Number.isFinite(toWin) && partyHp > 0 ? Math.min(1, (foesPerRound * Math.max(0, Math.ceil(toWin) - 1)) / partyHp) : 1;
+    const verdict = !Number.isFinite(toWin) ? "unwinnable: the party cannot damage it" : toWin >= toLose ? "the party loses a straight exchange" : hpLost > 0.6 ? "dangerous" : hpLost > 0.25 ? "a real fight" : toWin <= 1.2 ? "trivial (over in one round)" : "easy";
+    rows.push({
+      troopId: troop.id, name: troop.name, enemies: foes.map(e => e.name), enemyHp: foeHp, partyPerRound: Math.round(partyPerRound), enemyPerRound: Math.round(foesPerRound),
+      roundsToWin: Number.isFinite(toWin) ? +toWin.toFixed(1) : null, roundsToLose: Number.isFinite(toLose) ? +toLose.toFixed(1) : null,
+      hpLostShare: +hpLost.toFixed(2), verdict, exp, gold: foes.reduce((s, e) => s + e.gold, 0), battlesPerLevel: exp > 0 && need > 0 ? +(need / exp).toFixed(1) : null, best: used,
+    });
+  }
+  return { party: partyStats.map(p => ({ id: p.id, name: p.name, level: p.level, ...Object.fromEntries(PARAM_KEYS.map((k, i) => [k, p.params[i]])) })), troops: rows, problems };
+}
