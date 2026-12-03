@@ -378,6 +378,7 @@ first build as finished, and do not hide the weaknesses.
 | `new` | `{ name, tileset, parent, displayName }` to create a map instead |
 | `size` | `[width, height]`: lets `rows` be left out when the plan is given by `rooms` |
 | `ceiling` | Ground tile that fills everything outside the rooms |
+| `light` | `{ ambient, lights: [{ x, y, radius, color, intensity }], variable }`: baked light and darkness with walls stopping it (`map-recipes.md`); decor entries take `light` too |
 | `rooms` | `[{ name, x, y, w, h, wall, wallHeight, floor, overlay, region }]`: wall face and floor rectangles (`map-recipes.md`) |
 | `doors` | `[{ type: "bottom"\|"side"\|"back", x, y, width\|height, floor, mat, sheet, ... }]`: carved openings (`map-recipes.md`) |
 | `flags` | `{ block: [...], star: [...], pass: [...], counter: [...] }` by tile name, id or `"34-39"`: passability applied before building |

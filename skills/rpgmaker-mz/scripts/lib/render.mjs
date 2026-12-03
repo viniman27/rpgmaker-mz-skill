@@ -9,6 +9,7 @@
 import fs from "node:fs";
 import { Image, readPng } from "./png.mjs";
 import { RmmzError } from "./project.mjs";
+import { applyLight } from "./light.mjs";
 import { TILE, autotileKind, autotileShape, autotileType, makeAutotileId, floorShape, wallShape, waterfallShape, getTile, passableMask } from "./maps.mjs";
 
 // ---- autotile quarter tables ----------------------------------------------
@@ -589,6 +590,17 @@ export function renderMap(project, mapId, opts = {}) {
     }
   }
   for (const [id, x, y] of stars) art.draw(img, id, margin + x * size, margin + y * size);
+
+  // baked light (the helper plugin multiplies the same picture over the map in game)
+  const lightTag = /<lightmap:\s*([^>]+?)\s*>/i.exec(map.note || "");
+  if (lightTag && opts.light !== false) {
+    const rel = `img/parallaxes/${lightTag[1]}.png`;
+    const pending = project.pendingImages && project.pendingImages.get(rel);
+    const file = project.path("img", "parallaxes", lightTag[1] + ".png");
+    const light = pending || (fs.existsSync(file) ? readPng(file) : null);
+    if (light) applyLight(img, light, { margin, width: map.width * size, height: map.height * size });
+    else notes.push(`The map's note names a light picture (${rel}) that does not exist.`);
+  }
 
   if (opts.passability) {
     for (let y = 0; y < map.height; y++) {

@@ -12,6 +12,7 @@ your tile notes call them.
 - [Doors and doorways](#doors-and-doorways)
 - [Furniture against walls](#furniture-against-walls)
 - [Exteriors: streets and buildings](#exteriors-streets-and-buildings)
+- [Baked light](#baked-light)
 - [Light, night and weather](#light-night-and-weather)
 - [Solid objects and collision](#solid-objects-and-collision)
 - [Clutter that looks placed by a person](#clutter-that-looks-placed-by-a-person)
@@ -231,6 +232,66 @@ broken up? does every bright spot have a visible light source?
   patterns (smoke, flames, flags; the artist's notes or the contact sheet show it) play
   with `"animate": "directions"` on the decoration; `"animateWait"` sets the frames per
   step (default 8).
+
+## Baked light
+
+The engine has no lighting. A screen tint darkens everything equally, and a glow sprite
+is a soft blob that shines through walls. Baked light is the alternative: the blueprint
+names the light sources, the build computes one picture of light and darkness for the
+whole map, with walls stopping the light, and a small helper plugin multiplies it over
+the map in game.
+
+```json
+"light": {
+  "ambient": "night",
+  "lights": [
+    { "x": 12, "y": 10.5, "radius": 4, "color": "warm" },
+    { "x": 15, "y": 6, "radius": 4.5, "color": "pink", "intensity": 0.8 }
+  ]
+},
+"decor": [
+  { "name": "streetlight", "x": 6, "y": 14, "sheet": "!$Streetlight", "priority": "above", "through": true,
+    "light": { "color": "warm", "radius": 5, "dy": -2 } }
+]
+```
+
+```
+rmmz plugin helper RMMZ_LightLayer      once per project (adds code to the game: ask first)
+rmmz map build plan.json --render out.png
+```
+
+- **`ambient`** is how bright the map is where no light reaches: `day`, `dusk`, `evening`,
+  `night`, `dark`, `interior`, `dim`, `cellar`, or `[r, g, b]`. White changes nothing; a
+  bluish grey is night. This replaces `mood.tint`: use one or the other (weather stays
+  in `mood`).
+- **`lights`**: `x`,`y` in tiles (a whole number is the centre of that tile, fractions
+  place it exactly), `radius` in tiles (default 4), `color` (`warm`, `fire`, `white`,
+  `cold`, `pink`, `blue`, `cyan`, `green`, `red`, `purple`, `yellow`, or `[r, g, b]`),
+  `intensity` (default 1). A decoration with `"light"` is a source at its own position;
+  `dx`/`dy` move it to the lamp head.
+- **Walls stop light.** Ceilings and roofs stay at the ambient level, wall faces take
+  light and stop it, so a lamp lights its own room and not the next one, and a street
+  lamp lights the facade but not the roof. A source placed on a wall face (a wall lamp,
+  a neon sign) shines out from the wall.
+- **Every light needs a visible source** in the art: a lamp, a sign, a screen, a fire,
+  a window. Put light where people walk and where the eye should go (doors, counters,
+  the landmark); leave corners and back alleys dark on purpose. The build reports what
+  share of the open area is lit and warns when a dark map is almost entirely unlit.
+- Colour is mood: one dominant colour per area with one accent reads as a place; six
+  colours at equal strength read as noise.
+- The picture is saved as `img/parallaxes/light_mapNNN.png` and named in the map's note
+  (`<lightmap:...>`). It is rebuilt on every build, and `rmmz map render` applies it, so
+  the static render shows the lighting; the in-game picture confirms it.
+- **Day and night**: `"variable": "<name or id>"` in `light` makes that game variable
+  the strength of the layer, 0 (full daylight) to 255 (as baked), eased over about a
+  second. A clock sets it per phase instead of tinting the screen (`systems.md`).
+  Interiors usually have no variable: they are lit the same at any hour.
+- Limits: the light is static (a flickering fire is still a glow sprite on top), things
+  that glow by themselves (neon, screens) are dimmed with their surroundings unless a
+  source sits on them, and the player carries no light.
+
+Additive glow sprites (below) are still right for a small halo around a bright object.
+Do not use both for the same lamp.
 
 ## Light, night and weather
 

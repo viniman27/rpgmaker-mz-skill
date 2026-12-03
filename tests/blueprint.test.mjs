@@ -435,3 +435,48 @@ test("blueprint events: state hooks by name, object sheets keep their row", () =
     cleanup(root);
   }
 });
+
+test("baked light: sources, walls that stop them, the picture and the map tag", async () => {
+  const root = makeProject();
+  try {
+    paint(root);
+    const { bakeLight, lightGrid } = await import("../skills/rpgmaker-mz/scripts/lib/light.mjs");
+    const bp = structuredClone(ROOMS);
+    bp.light = { ambient: "dark", lights: [{ x: 5, y: 12, radius: 6, color: "warm" }] };
+    bp.decor.push({ name: "lamp", x: 14, y: 12, tile: "lamp", light: { color: [0, 0, 255], radius: 3 } });
+    fs.writeFileSync(path.join(root, "lit.json"), JSON.stringify(bp));
+    const cli = rmmz(root, "map", "build", path.join(root, "lit.json"), "--render", path.join(root, "lit.png"));
+    assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+    assert.match(cli.stdout, /light: 2 source\(s\) baked into img\/parallaxes\/light_map003\.png/);
+    assert.match(cli.stdout, /rmmz plugin helper RMMZ_LightLayer/);
+    const p = new Project(root);
+    const map = p.map(3);
+    assert.match(map.note, /<lightmap:light_map003>/);
+    const file = path.join(root, "img/parallaxes/light_map003.png");
+    assert.deepEqual(pngSize(file), { width: 20 * 12, height: 15 * 12 });
+
+    const grid = lightGrid(map);
+    const at = (x, y) => grid[y * map.width + x];
+    assert.deepEqual([at(5, 12), at(5, 9), at(5, 7), at(0, 0)], [0, 1, 2, 2], "floor, wall face, ceiling, ceiling");
+    const baked = bakeLight(map, { ambient: "dark", lights: [{ x: 5, y: 12, radius: 8, color: "white" }] });
+    const px = (x, y) => baked.image.data[(Math.floor((y + 0.5) * 12) * baked.image.width + Math.floor((x + 0.5) * 12)) * 4];
+    assert.ok(px(5, 12) > 200, "bright at the source");
+    assert.ok(px(5, 9) > 60, "the wall face of the room takes light");
+    assert.equal(px(5, 7), 38, "the ceiling stays at the ambient level");
+    assert.equal(px(5, 4), 38, "the room behind the wall gets nothing");
+    assert.ok(px(8, 12) > px(1, 12) - 200 && px(8, 12) < px(5, 12), "falls off with distance");
+    assert.throws(() => bakeLight(map, { ambient: "nope" }), /ambient/);
+
+    // building without light removes the tag; the helper is a valid plugin
+    delete bp.light;
+    bp.decor.pop();
+    fs.writeFileSync(path.join(root, "lit.json"), JSON.stringify(bp));
+    assert.equal(rmmz(root, "map", "build", path.join(root, "lit.json")).status, 0);
+    assert.doesNotMatch(new Project(root).map(3).note, /lightmap/);
+    assert.equal(rmmz(root, "plugin", "helper", "RMMZ_LightLayer").status, 0);
+    assert.equal(rmmz(root, "plugin", "lint", "RMMZ_LightLayer").status, 0);
+    assert.match(rmmz(root, "plugin", "check", "RMMZ_LightLayer").stdout, /ran without throwing/);
+  } finally {
+    cleanup(root);
+  }
+});

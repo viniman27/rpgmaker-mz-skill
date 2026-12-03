@@ -87,6 +87,8 @@ projetos e conversas em português.
   tiles do motor (as tabelas de autotile são conferidas contra as do próprio motor).
 - `rmmz world build`: várias plantas num plano só, com as portas ligadas em pares, ida e
   volta, e o tile de chegada calculado.
+- Iluminação assada: fontes de luz na planta, paredes barram a luz, uma imagem
+  multiplicada sobre o mapa por um plugin auxiliar pequeno; força opcional por dia/noite.
 - Objetos assentam no móvel que está embaixo (`"on": true`), alinhados pelos pixels.
 - Cômodos e portas como primitivas da planta, eventos interativos simples e flags de
   passabilidade no próprio plano, e um plugin auxiliar opcional de deslocamento em pixels

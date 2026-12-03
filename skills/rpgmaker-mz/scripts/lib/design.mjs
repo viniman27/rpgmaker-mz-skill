@@ -13,6 +13,7 @@ import { page, route, EventBuilder } from "./builder.mjs";
 import { pngSize } from "./png.mjs";
 import { TilesetArt, characterInfo } from "./render.mjs";
 import { Image } from "./png.mjs";
+import { bakeLight, LIGHT_PLUGIN } from "./light.mjs";
 
 const LAYERS = { ground: 0, overlay: 1, object: 2, upper: 2, top: 3, object2: 3 };
 const BLEND = { normal: 0, add: 1, additive: 1, multiply: 2, screen: 3 };
@@ -445,6 +446,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
   }
   while (map.events.length > 1 && map.events[map.events.length - 1] === null) map.events.pop();
   const decor = [];
+  const decorLights = [];
   const sheetInfo = new Map();
   const expanded = [];
   // ---- "on": rest a small object on the furniture in its cell ----------------
@@ -458,7 +460,10 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     if (!v || typeof v !== "object" || !Number.isInteger(v.id) || v.id >= TILE.A1) continue;
     const w = v.w ?? 1, h = v.h ?? 1;
     if (w === 1 && h === 1 && !Number.isFinite(v.surface)) continue;
-    for (let dy = 0; dy < h; dy++) for (let dx = 0; dx < w; dx++) pieceOf.set(v.id + dx + dy * 8, { id: v.id, w, h, dx, dy, surface: v.surface });
+    for (let dy = 0; dy < h; dy++) for (let dx = 0; dx < w; dx++) {
+      const key = v.id + dx + dy * 8;
+      pieceOf.set(key, [...(pieceOf.get(key) || []), { id: v.id, w, h, dx, dy, surface: v.surface }]);
+    }
   }
   let restArt = null;
   let rested = 0;
@@ -477,7 +482,18 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
       if (z < 2 && !((tileset.flags[id] | 0) & 0x80)) continue;
       restArt.draw(cell, id, 0, 0);
       any = true;
-      if (pieceOf.has(id)) piece = pieceOf.get(id);
+      // a tile id can sit inside several named pieces: the one meant is the one whose
+      // other cells are really on the map around it
+      for (const cand of pieceOf.get(id) || []) {
+        let whole = true;
+        for (let py = 0; py < cand.h && whole; py++) for (let px = 0; px < cand.w && whole; px++) {
+          const want = cand.id + px + py * 8;
+          if (isBlank(want)) continue;
+          const cx = d.x - cand.dx + px, cy = d.y - cand.dy + py;
+          whole = inBounds(map, cx, cy) && (getTile(map, cx, cy, 2) === want || getTile(map, cx, cy, 3) === want);
+        }
+        if (whole && (!piece || cand.w * cand.h > piece.w * piece.h)) piece = cand;
+      }
     }
     const fb = any ? cell.bounds(0, 0, ts, ts) : null;
     if (fb && piece) {
@@ -551,7 +567,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     }
     // "strength": n stacks n copies; one soft glow sprite is often too faint to read as light
     const copies = Math.max(1, Math.min(4, Number(d.strength) || 1));
-    for (let k = 0; k < copies; k++) expanded.push(k ? { ...d, name: `${d.name || d.sheet}_${k + 1}` } : d);
+    for (let k = 0; k < copies; k++) expanded.push(k ? { ...d, name: `${d.name || d.sheet}_${k + 1}`, light: undefined } : d);
   }
   for (const d of expanded) {
     if (!Number.isInteger(d.x) || !Number.isInteger(d.y) || !inBounds(map, d.x, d.y)) throw new RmmzError(`decor "${d.name || d.sheet}": position (${d.x},${d.y}) is outside the ${width}x${height} map.`);
@@ -579,6 +595,11 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
       })],
     };
     decor.push({ id: addEvent(map, ev), name: ev.name, x: d.x, y: d.y });
+    if (d.light) {
+      const l = typeof d.light === "object" ? d.light : { color: d.light === true ? "warm" : d.light };
+      const at = Array.isArray(d.center) ? d.center : [d.x, d.y];
+      decorLights.push({ x: at[0] + (l.dx || 0), y: at[1] + (l.dy || 0), radius: l.radius, color: l.color, intensity: l.intensity });
+    }
     // A solid object should block. Events alone do not guarantee it: pixel-movement
     // plugins give them a collider smaller than the tile, and big objects cover several
     // tiles. An invisible blocked tile under the footprint works everywhere.
@@ -648,6 +669,29 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
   if ((rested || [...(bp.decor || []), ...(bp.events || [])].some(d => Array.isArray(d.offset))) && !project.plugins.some(p => p.name === OFFSET_PLUGIN && p.status)) {
     warnings.push(`"offset" is written to the event notes, but the game only applies it with the helper plugin: rmmz plugin helper ${OFFSET_PLUGIN}. Until then those objects sit on the grid.`);
   }
+  // ---- baked light ---------------------------------------------------------
+  map.note = String(map.note || "").replace(/\s*<lightmap(-var)?:[^>]*>/g, "");
+  let lightInfo = null;
+  if (bp.light || decorLights.length) {
+    const spec = bp.light || {};
+    const lights = [...(spec.lights || []), ...decorLights];
+    const baked = bakeLight(map, { ambient: spec.ambient, lights }, { tileSize: project.system.tileSize || 48 });
+    const name = `light_map${String(mapId).padStart(3, "0")}`;
+    project.pendingImages = project.pendingImages || new Map();
+    project.pendingImages.set(`img/parallaxes/${name}.png`, baked.image);
+    let variable = 0;
+    if (spec.variable !== undefined) {
+      variable = /^\d+$/.test(String(spec.variable)) ? Number(spec.variable) : project.system.variables.findIndex(n => n === spec.variable);
+      if (variable < 1) throw new RmmzError(`light.variable: there is no variable named ${JSON.stringify(spec.variable)}.`);
+    }
+    map.note = (map.note ? map.note + " " : "") + `<lightmap:${name}>` + (variable ? ` <lightmap-var:${variable}>` : "");
+    lightInfo = { name, lights: baked.lights, litShare: baked.litShare, variable };
+    notes.push(`light: ${baked.lights} source(s) baked into img/parallaxes/${name}.png, ambient [${baked.ambient.join(",")}]; ${Math.round(baked.litShare * 100)}% of the open area receives light.${variable ? ` Strength follows variable #${variable} (0-255).` : ""}`);
+    if (!lights.length) warnings.push("light: no sources, so the map is only darkened evenly. Add \"lights\" or put \"light\" on lamp decorations.");
+    else if (baked.litShare < 0.12 && Math.max(...baked.ambient) < 120) warnings.push(`light: only ${Math.round(baked.litShare * 100)}% of the open area is lit and the ambient level is low: most of the map will be near black. Add sources where people walk, or raise "ambient".`);
+    if (bp.mood && bp.mood.tint) warnings.push("light and mood.tint both darken the map: the result is darker than either. Keep the light and drop the tint (weather can stay).");
+    if (!project.plugins.some(p => p.name === LIGHT_PLUGIN && p.status)) warnings.push(`light: the game only shows the baked light with the helper plugin: rmmz plugin helper ${LIGHT_PLUGIN}. The static render shows it either way.`);
+  }
   if (bp.entry === undefined && doorEntry) bp = { ...bp, entry: doorEntry };
   if (bp.mood) {
     const m = bp.mood;
@@ -700,7 +744,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     const sh = Math.ceil(((sys.advanced && sys.advanced.screenHeight) || 624) / size);
     if (width < sw || height < sh) warnings.push(`The map is ${width}x${height} but the screen shows ${sw}x${sh} tiles: the game draws a smaller map in the top-left corner with black bands. Pad the plan with ceiling/void rows and columns to at least ${sw}x${sh} so the room sits centred.`);
   }
-  return { mapId, created, width, height, shadows, decor, decorRemoved: removed, warnings, notes, blocker: blockerUsed };
+  return { mapId, created, width, height, shadows, decor, decorRemoved: removed, warnings, notes, blocker: blockerUsed, light: lightInfo };
 }
 
 /** Copy a rectangle of tiles (all 6 layers by default) from one map object to another. */

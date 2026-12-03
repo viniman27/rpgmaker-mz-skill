@@ -186,7 +186,8 @@ You can build maps, including with a tileset the user hands you, but only by loo
 2. Write a blueprint: rooms and doors as rectangles, or a legend of characters and
    rows of text, plus furniture by coordinate. `rmmz map build plan.json --render
    out.png` turns it into tiles with autotile borders and wall shadows, and renders
-   the result. Several connected maps (a street and its interiors) go in one world
+   the result. Light is part of the plan: `"light"` names the sources and the build bakes
+   light and darkness with walls stopping it. Several connected maps (a street and its interiors) go in one world
    plan: `rmmz world build plan.json` builds them and links their doors in pairs.
 3. Open the render, fix what is wrong, build again. Then `rmmz map check <id>` for
    reachability (`--runtime` asks the running game, which is the only correct answer
