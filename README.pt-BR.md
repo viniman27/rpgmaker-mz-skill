@@ -90,7 +90,8 @@ projetos e conversas em português.
 - Iluminação assada: fontes de luz na planta, paredes barram a luz, uma imagem
   multiplicada sobre o mapa por um plugin auxiliar pequeno; força opcional por dia/noite,
   chamas que tremulam e uma luz que o jogador carrega. Halos, luz de janela no chão,
-  feixes de luz, névoa, sombra de copa e sombra de parede vão numa segunda imagem, somada.
+  sombras do sol, feixes de luz sob aberturas, névoa e sombra de copa também são assados.
+  Cada luz é declarada no objeto que a emite; luz sem fonte visível é recusada.
 - Mapas pintados (parallax mapping): `rmmz map layers` exporta o mapa em imagens de chão e
   sobreposição para pintar por cima e passa a exibir o mapa por elas, com os tiles
   continuando a definir a colisão.

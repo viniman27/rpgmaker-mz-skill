@@ -13,7 +13,7 @@ import { page, route, EventBuilder } from "./builder.mjs";
 import { pngSize } from "./png.mjs";
 import { TilesetArt, characterInfo } from "./render.mjs";
 import { Image } from "./png.mjs";
-import { bakeLight, lightHex, LIGHT_PLUGIN } from "./light.mjs";
+import { bakeLight, lightGrid, lightHex, LIGHT_PLUGIN } from "./light.mjs";
 
 const LAYERS = { ground: 0, overlay: 1, object: 2, upper: 2, top: 3, object2: 3 };
 const BLEND = { normal: 0, add: 1, additive: 1, multiply: 2, screen: 3 };
@@ -344,6 +344,8 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
   // Objects by coordinate: the readable way to furnish a room. Each entry is
   // { tile, x, y, layer } with layer "object" (default), "top" or "overlay".
   const problems = [];
+  const decorLights = [];   // lights and windows declared on the thing that emits them
+  const decorWindows = [];
   const occupied = new Map(); // "x,y,z" -> description of what is there
   for (const [key, sym] of stamped) occupied.set(key, `legend ${JSON.stringify(sym)}`);
   (bp.objects || []).forEach((o, n) => {
@@ -361,6 +363,15 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     if (!t || !Number.isInteger(o.x) || !Number.isInteger(o.y)) return problems.push(`${label}: needs integer x and y and a tile.`);
     if ((t.w > 1 || t.h > 1) && (t.id % 8) + t.w > 8) return problems.push(`${label}: ${t.w} wide but starts in column ${t.id % 8} of its 8-column sheet half; it would wrap.`);
     if (!inBounds(map, o.x, o.y) || !inBounds(map, o.x + t.w - 1, o.y + t.h - 1)) return problems.push(`${label}: a ${t.w}x${t.h} object does not fit inside the ${width}x${height} map there.`);
+    if (o.light) {
+      // a sign, a screen, a lit shop window: the light starts at the middle of the object
+      const l = typeof o.light === "object" ? o.light : { color: o.light === true ? "warm" : o.light };
+      decorLights.push({ x: o.x + t.w / 2 + (l.dx || 0), y: o.y + t.h / 2 + (l.dy || 0), exact: true, radius: l.radius, color: l.color, intensity: l.intensity, glow: l.glow, lift: l.lift, cone: l.cone });
+    }
+    if (o.window) {
+      const w = typeof o.window === "object" ? o.window : {};
+      decorWindows.push({ ...w, x: o.x, y: o.y + t.h - 1, width: w.width ?? t.w });
+    }
     const wk = `obj.${t.id}.${z}`;
     if (!seenWarn.has(wk)) {
       seenWarn.add(wk);
@@ -450,7 +461,6 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
   }
   while (map.events.length > 1 && map.events[map.events.length - 1] === null) map.events.pop();
   const decor = [];
-  const decorLights = [];
   const sheetInfo = new Map();
   const expanded = [];
   // ---- "on": rest a small object on the furniture in its cell ----------------
@@ -603,7 +613,13 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
       const at = Array.isArray(d.center) ? d.center : [d.x, d.y];
       // a flame: most of it is baked (walls stop it), a small live glow on the event flickers on top
       if (l.flicker) ev.note += ` <light:${Math.round((l.radius || 4) * 0.55 * 10) / 10},${lightHex(l.color, `decor "${d.name || ev.name}" light.color`)},flicker>`;
-      decorLights.push({ x: at[0] + (l.dx || 0), y: at[1] + (l.dy || 0), radius: l.radius, color: l.color, intensity: (l.intensity ?? 1) * (l.flicker ? 0.8 : 1), glow: l.glow, cone: l.cone });
+      decorLights.push({ x: at[0] + (l.dx || 0), y: at[1] + (l.dy || 0), radius: l.radius, color: l.color, intensity: (l.intensity ?? 1) * (l.flicker ? 0.8 : 1), glow: l.glow, lift: l.lift, cone: l.cone });
+    }
+    if (d.window) {
+      // a window on a wall: its light falls on the floor below
+      const w = typeof d.window === "object" ? d.window : {};
+      const fw = d.footprint ? d.footprint[0] : 1;
+      decorWindows.push({ ...w, x: d.x - Math.floor((fw - 1) / 2), y: d.y, width: w.width ?? fw });
     }
     decor.push({ id: addEvent(map, ev), name: ev.name, x: d.x, y: d.y });
     // A solid object should block. Events alone do not guarantee it: pixel-movement
@@ -678,11 +694,29 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
   // ---- baked light ---------------------------------------------------------
   map.note = String(map.note || "").replace(/\s*<(lightmap(-var|-glow|-shimmer)?|light-player(-switch)?|light-vignette)(:[^>]*)?>/g, "");
   let lightInfo = null;
-  if (bp.light || decorLights.length) {
+  if (bp.light || decorLights.length || decorWindows.length) {
     const spec = bp.light || {};
     const lights = [...(spec.lights || []), ...decorLights];
-    for (const key of Object.keys(spec)) if (!["ambient", "lights", "windows", "shafts", "haze", "dapple", "occlusion", "vignette", "shimmer", "variable", "player"].includes(key)) throw new RmmzError(`light: unknown key "${key}". Known: ambient, lights, windows, shafts, haze, dapple, occlusion, vignette, shimmer, variable, player.`);
-    const baked = bakeLight(map, { ...spec, lights }, { tileSize: project.system.tileSize || 48 });
+    // Light has to come from something the player can see. A pool with no lamp, or a
+    // window's light under a bare wall, reads as a mistake.
+    const drawn = (x, y) => inBounds(map, x, y) && !!(getTile(map, x, y, 2) || getTile(map, x, y, 3) || map.events.some(e => e && e.x === x && e.y === y && e.pages[0] && (e.pages[0].image.tileId || e.pages[0].image.characterName)));
+    (spec.lights || []).forEach((l, i) => {
+      if (l.source === false || !Number.isFinite(l.x) || !Number.isFinite(l.y)) return;
+      const fx = Math.floor(l.x), y0 = Math.floor(l.y - (Number(l.lift) || 0)) - 1, y1 = Math.floor(l.y) + 1;
+      for (let y = y0; y <= y1; y++) for (let x = fx - 1; x <= fx + 1; x++) if (drawn(x, y)) return;
+      throw new RmmzError(`light.lights[${i}] at (${l.x},${l.y}): nothing is drawn there that could give off light (no object tile, decoration or event within a tile). Put "light" on the lamp, sign, screen or fire that emits it, or move it onto one. If the emitter really is out of sight (light coming through a doorway, from above), say "source": false: the pool stays, without a halo.`);
+    });
+    const wallGrid = lightGrid(map);
+    (spec.windows || []).forEach((w, i) => {
+      if (w.source === false || !Number.isFinite(w.x) || !Number.isFinite(w.y)) return;
+      const x0 = Math.floor(w.x), x1 = Math.floor(w.x + Math.max(0.5, Number(w.width) || 1) - 0.01), y = Math.floor(w.y);
+      if (!inBounds(map, x0, y) || wallGrid[y * map.width + x0] === 0) throw new RmmzError(`light.windows[${i}] at (${w.x},${w.y}): that cell is floor. x, y is the window's own tile on the wall; the light falls on the floor below it.`);
+      for (let x = x0; x <= x1; x++) if (drawn(x, y)) return;
+      throw new RmmzError(`light.windows[${i}] at (${w.x},${w.y}): no window is drawn on the wall there, so the light would come out of a bare wall. Place the window first (an object tile or a decoration; "window": {...} on the decoration adds its light), or say "source": false for an opening that is out of sight (a skylight).`);
+    });
+    const windows = [...(spec.windows || []), ...decorWindows];
+    for (const key of Object.keys(spec)) if (!["ambient", "lights", "windows", "sun", "shafts", "haze", "dapple", "occlusion", "vignette", "shimmer", "variable", "player"].includes(key)) throw new RmmzError(`light: unknown key "${key}". Known: ambient, lights, windows, sun, shafts, haze, dapple, occlusion, vignette, shimmer, variable, player.`);
+    const baked = bakeLight(map, { ...spec, lights, windows }, { tileSize: project.system.tileSize || 48 });
     const name = `light_map${String(mapId).padStart(3, "0")}`;
     project.pendingImages = project.pendingImages || new Map();
     project.pendingImages.set(`img/parallaxes/${name}.png`, baked.image);
@@ -715,7 +749,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     }
     lightInfo = { name, lights: baked.lights, litShare: baked.litShare, variable };
     notes.push(`light: ${baked.lights} source(s) baked into img/parallaxes/${name}.png, ambient [${baked.ambient.join(",")}]; ${Math.round(baked.litShare * 100)}% of the open area receives light.${variable ? ` Strength follows variable #${variable} (0-255).` : ""}`);
-    if (!lights.length && !spec.windows && !spec.shafts) warnings.push("light: no sources, so the map is only darkened evenly. Add \"lights\" or put \"light\" on lamp decorations.");
+    if (!lights.length && !windows.length && !spec.shafts && !spec.sun && !spec.dapple) warnings.push("light: no sources, so the map is only darkened evenly. Add \"lights\" or put \"light\" on lamp decorations.");
     else if (baked.litShare < 0.12 && Math.max(...baked.ambient) < 120) warnings.push(`light: only ${Math.round(baked.litShare * 100)}% of the open area is lit and the ambient level is low: most of the map will be near black. Add sources where people walk, or raise "ambient".`);
     if (bp.mood && bp.mood.tint) warnings.push("light and mood.tint both darken the map: the result is darker than either. Keep the light and drop the tint (weather can stay).");
     if (!project.plugins.some(p => p.name === LIGHT_PLUGIN && p.status)) warnings.push(`light: the game only shows the baked light with the helper plugin: rmmz plugin helper ${LIGHT_PLUGIN}. The static render shows it either way.`);

@@ -442,7 +442,7 @@ test("baked light: sources, walls that stop them, the picture and the map tag", 
     paint(root);
     const { bakeLight, lightGrid } = await import("../skills/rpgmaker-mz/scripts/lib/light.mjs");
     const bp = structuredClone(ROOMS);
-    bp.light = { ambient: "dark", lights: [{ x: 5, y: 12, radius: 6, color: "warm" }] };
+    bp.light = { ambient: "dark", lights: [{ x: 5, y: 12, radius: 6, color: "warm", source: false }] };
     bp.decor.push({ name: "lamp", x: 14, y: 12, tile: "lamp", light: { color: [0, 0, 255], radius: 3 } });
     fs.writeFileSync(path.join(root, "lit.json"), JSON.stringify(bp));
     const cli = rmmz(root, "map", "build", path.join(root, "lit.json"), "--render", path.join(root, "lit.png"));
@@ -583,7 +583,14 @@ test("baked light: glow picture, window light, shafts, haze, canopy shadow, wall
     paint(root);
     const { bakeLight } = await import("../skills/rpgmaker-mz/scripts/lib/light.mjs");
     const bp = structuredClone(ROOMS);
-    bp.light = { ambient: "golden", vignette: 0.3, windows: [{ x: 5, y: 9, width: 2, length: 3 }], shafts: { angle: 110 }, haze: { strength: 0.1 }, dapple: true, lights: [{ x: 5, y: 12, radius: 3, glow: 0.8 }] };
+    bp.light = { ambient: "golden", vignette: 0.3, sun: { angle: 120 }, shafts: { angle: 110 }, haze: { strength: 0.1 }, dapple: true, lights: [{ x: 5, y: 12, radius: 3, glow: 0.8 }] };
+    // light must come from something drawn: a bare spot and a bare wall are refused
+    const refuse = light => rmmz(root, "map", "build", (fs.writeFileSync(path.join(root, "no.json"), JSON.stringify({ ...bp, light })), path.join(root, "no.json"))).stderr;
+    assert.match(refuse(bp.light), /lights\[0\] at \(5,12\): nothing is drawn there/);
+    assert.match(refuse({ windows: [{ x: 7, y: 9 }] }), /windows\[0\] at \(7,9\): no window is drawn on the wall/);
+    assert.match(refuse({ windows: [{ x: 5, y: 12 }] }), /that cell is floor/);
+    assert.match(refuse({ ambient: "day", shafts: { angle: 110 } }), /a shaft of light needs an opening/);
+    bp.decor.push({ name: "floorlamp", x: 5, y: 12, tile: "lamp" }, { name: "pane", x: 5, y: 9, tile: "lamp", footprint: [2, 1], window: { length: 3 } });
     fs.writeFileSync(path.join(root, "lit.json"), JSON.stringify(bp));
     const cli = rmmz(root, "map", "build", path.join(root, "lit.json"), "--render", path.join(root, "lit.png"));
     assert.equal(cli.status, 0, cli.stderr + cli.stdout);
@@ -595,6 +602,11 @@ test("baked light: glow picture, window light, shafts, haze, canopy shadow, wall
     // a lamp alone: a halo in the glow picture at the source, none far away
     const lamp = bakeLight(map, { ambient: "dark", lights: [{ x: 5, y: 12, radius: 4 }] });
     assert.ok(at(lamp.glow, lamp.resolution, 5.5, 12.5) > 60 && at(lamp.glow, lamp.resolution, 9.5, 12.5) === 0);
+    assert.equal(at(lamp.glow, lamp.resolution, 5.5, 14.2), 0, "the halo is tight: nothing two tiles away");
+    // "lift" puts the halo on the lamp's head, above the ground it lights; no visible source, no halo
+    const tall = bakeLight(map, { ambient: "dark", lights: [{ x: 5, y: 13, radius: 4, lift: 2 }] });
+    assert.ok(at(tall.glow, tall.resolution, 5.5, 11.5) > 60 && at(tall.glow, tall.resolution, 5.5, 13.5) < 30);
+    assert.equal(bakeLight(map, { ambient: "dark", lights: [{ x: 5, y: 12, source: false }] }).glow, null);
     assert.equal(bakeLight(map, { ambient: "dark", lights: [{ x: 5, y: 12, glow: 0 }] }).glow, null);
     // wall shadow: the floor right under a wall is darker than the middle of the room
     const plain = bakeLight(map, { ambient: "interior" });
@@ -605,8 +617,16 @@ test("baked light: glow picture, window light, shafts, haze, canopy shadow, wall
     assert.ok(at(win.image, win.resolution, 5.75, 11.2) > 100, "lit patch below the window");
     assert.equal(at(win.image, win.resolution, 5.75, 8.5), 38, "nothing above the window");
     // shafts and haze only add to the glow picture; a canopy darkens patches of open ground
-    const sh = bakeLight(map, { ambient: "day", occlusion: 0, shafts: { intensity: 0.5 }, haze: true });
-    assert.ok(sh.glow && sh.image.data.every((v, i) => i % 4 === 3 || v === 255 || true));
+    // shafts are a few short beams that land at a spot, not bands across the map
+    const sh = bakeLight(map, { ambient: "day", occlusion: 0, shafts: { at: [[5, 12]], angle: 90, intensity: 0.5 } });
+    assert.ok(sh.shafts >= 2 && sh.shafts <= 3);
+    assert.ok(at(sh.glow, sh.resolution, 5.5, 12.4) > 20, "light where the beam lands");
+    assert.equal(at(sh.glow, sh.resolution, 14.5, 12.5), 0, "nothing in the next room");
+    assert.throws(() => bakeLight(map, { ambient: "day", shafts: true }), /needs an opening/);
+    // the sun gives direction with shadows: the floor below a wall is shaded, the middle of the room is not
+    const sun = bakeLight(map, { ambient: "day", occlusion: 0, sun: { angle: 90, length: 1.5, strength: 0.4 } });
+    assert.ok(at(sun.image, sun.resolution, 5.5, 10.3) < 200, "shadow under the wall");
+    assert.equal(at(sun.image, sun.resolution, 5.5, 12.8), 255, "open floor stays lit");
     const dp = bakeLight(map, { ambient: "day", occlusion: 0, dapple: { strength: 0.5 } });
     let dark = 0, light = 0;
     for (let i = 0; i < dp.image.data.length; i += 4) { if (dp.image.data[i] < 200) dark++; else light++; }

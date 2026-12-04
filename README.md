@@ -84,8 +84,9 @@ PASS: no errors.
   both ways, arrival tiles worked out.
 - Baked lighting: light sources in the blueprint, walls stop the light, one picture
   multiplied over the map by a small helper plugin; optional day/night strength, flames
-  that flicker and a light the player carries. Halos, window light on the floor, shafts
-  of light, haze, canopy shadow and wall shadows are baked into a second, added picture.
+  that flicker and a light the player carries. Halos, window light on the floor, sun
+  shadows, shafts of light under openings, haze and canopy shadow are baked too. Every
+  light is declared on the object that emits it; a light with no visible source is refused.
 - Painted maps (parallax mapping): `rmmz map layers` exports a map as ground and overlay
   pictures to paint over, and shows the map from them while the tiles keep the collision.
 - Objects stand on the furniture under them (`"on": true`), aligned from the pixels.
