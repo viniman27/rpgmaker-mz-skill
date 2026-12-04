@@ -426,7 +426,7 @@ commands.map = async (project, { pos, flags }) => {
     } catch (e) {
       throw new RmmzError(`Cannot read blueprint ${file}: ${e.message}`);
     }
-    const r = design.buildBlueprint(project, bp, { baseDir: path.dirname(file) });
+    const r = design.buildBlueprint(project, bp, { baseDir: path.dirname(file), state: flags.state || null });
     let image = null;
     if (flags.render) image = (await renderTo(r.mapId, flags.render, { grid: !flags["no-grid"], labels: !flags["no-labels"] })) && flags.render;
     const check = design.reachability(project, r.mapId, bp.entry ? { from: bp.entry } : {});
@@ -1990,7 +1990,7 @@ Change (all accept --dry-run; every write is backed up under .rmmz-backups/)
   db add <kind> [--from id] [field=value ...] | db set <kind> <id> field=value ... [--create]
   map new --name N [--width 17 --height 13 --tileset 1 --parent id --fill tileId]
   map resize <id> <w> <h> [--offset dx,dy] | map paint <id> <1-4|shadow|region> <x0,y0> <x1,y1> <tileId>
-  map build <blueprint.json> [--render file.png --no-grid --no-labels]    build a map from a text plan (references/map-design.md)
+  map build <blueprint.json> [--state name --render file.png --no-grid --no-labels]    build a map from a text plan (references/map-design.md)
   map register <id> [--name N --parent id]            add a MapNNN.json that is missing from the map list
   map copy <src> <x0,y0> <x1,y1> <dst> <x,y> [--from project|Map.json] | map shadows <id>
   tileset add --name N --A2 file --A4 file --B file ... [--flags-from id]

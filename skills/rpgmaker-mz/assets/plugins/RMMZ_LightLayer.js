@@ -65,8 +65,8 @@
             const ctx = glowBitmap.context;
             const g = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
             g.addColorStop(0, "rgba(255,255,255,1)");
-            g.addColorStop(0.35, "rgba(255,255,255,0.55)");
-            g.addColorStop(0.7, "rgba(255,255,255,0.16)");
+            g.addColorStop(0.35, "rgba(255,255,255,0.78)");
+            g.addColorStop(0.7, "rgba(255,255,255,0.32)");
             g.addColorStop(1, "rgba(255,255,255,0)");
             ctx.fillStyle = g;
             ctx.fillRect(0, 0, size, size);
@@ -87,7 +87,7 @@
             blink: parts.includes("blink"),
             // a number from 0 to 1 after the colour: how strong the glow is. A flame's
             // glow sits on a baked pool and only makes it tremble, so it is weak.
-            strength: (parts.slice(1).map(Number).find(n => n > 0 && n <= 1)) || (parts.includes("flicker") ? 0.35 : parts.includes("pulse") ? 0.5 : 0.8)
+            strength: (parts.slice(1).map(Number).find(n => n > 0 && n <= 1)) || (parts.includes("flicker") ? 0.35 : parts.includes("pulse") ? 0.8 : 0.9)
         };
     };
 
@@ -120,10 +120,10 @@
             const t = Graphics.frameCount + sprite._phase;
             if (spec.pulse) {
                 // breathes over about three seconds
-                alpha = spec.strength * (0.55 + 0.45 * Math.sin(t * 0.035));
+                alpha = spec.strength * (0.5 + 0.5 * Math.sin(t * 0.035));
             } else if (spec.blink) {
                 // on for half a second in every second, with soft edges
-                const c = Math.sin(t * 0.105);
+                const c = Math.sin(Graphics.frameCount * 0.105);
                 alpha = spec.strength * Math.max(0, Math.min(1, c * 4 + 0.5));
             }
         }

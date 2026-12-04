@@ -392,6 +392,8 @@ first build as finished, and do not hide the weaknesses.
 | `regions` | `{ "5": [[x0, y0, x1, y1], ...] }` rectangles of a region id |
 | `shadows` | `false` to skip automatic wall shadows |
 | `objects` | `[{ tile, x, y, layer }]`: tiles placed by coordinate; `layer` is `object` (default), `top` or `overlay`. `"repeat": { "to": [x, y], "every": n }` (or `"count": n`) lays a row of them at even steps; it works on `decor` too. `"light"` / `"window"` make the object a light source (map-recipes.md) |
+| `states` | `{ name: { changes } }`: the same place in another condition (night, alert, abandoned), built with `--state name`; see map-recipes.md |
+| `exits` | `[[x, y], ...]`: where a road leaves by the edge of the map, for the checks that follow routes |
 | `mood` | `{ "tint": [r, g, b, gray], "weather": "rain"\|"storm"\|"snow", "power": 1-9 }`: a parallel event that keeps a screen tint and weather on this map |
 | `decor` | Decoration events: also `center: [x, y]` (aim by the art's centre), `offset: [dx, dy]` (pixels, needs the helper plugin), `on: true` (stand it on the furniture in its cell, aligned from the pixels), `animate: "directions"`, `footprint: [w, h]`, `block`, `blend: "add"`, `opacity`, `strength`; see below and `map-recipes.md`. Basic keys: `name, x, y, sheet` (or `tile`), `index, direction, pattern, priority, through, stepAnime, directionFix, note` |
 

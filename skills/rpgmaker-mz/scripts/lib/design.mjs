@@ -105,7 +105,44 @@ function expandRepeats(list, what) {
   return out;
 }
 
-export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
+/**
+ * "states": { "alert": { ... } } describes the same place in another condition (night, red
+ * alert, abandoned) as changes to the plan. `rmmz map build plan.json --state alert` builds
+ * it. In a state, "rooms", "objects", "decor" and "events" are patches by name
+ * ({ "bridge": { "ambient": "red_alert" } }; objects by tile name; null removes; an array
+ * adds entries); everything else is merged over the plan ("light", "new", "mood").
+ */
+function applyState(bp, name) {
+  const st = bp.states && bp.states[name];
+  if (!st) throw new RmmzError(`The blueprint has no state "${name}". States: ${Object.keys(bp.states || {}).join(", ") || "none"}.`);
+  const merge = (to, from) => {
+    for (const [k, v] of Object.entries(from)) {
+      if (v === null) delete to[k];
+      else if (v && typeof v === "object" && !Array.isArray(v) && to[k] && typeof to[k] === "object" && !Array.isArray(to[k])) merge(to[k], v);
+      else to[k] = v;
+    }
+  };
+  const out = structuredClone(bp);
+  delete out.states;
+  for (const [key, value] of Object.entries(st)) {
+    if (["rooms", "objects", "decor", "events", "doors"].includes(key)) {
+      if (Array.isArray(value)) { out[key] = [...(out[key] || []), ...structuredClone(value)]; continue; }
+      const gone = new Set();
+      for (const [who, patch] of Object.entries(value)) {
+        const hits = (out[key] || []).filter(e => e && (e.name === who || (key === "objects" && e.tile === who) || (key === "decor" && !e.name && (e.tile === who || e.sheet === who))));
+        if (!hits.length) throw new RmmzError(`states.${name}.${key}: nothing in the plan is called "${who}" (${key === "objects" ? "objects are matched by tile name or name" : "by name"}).`);
+        for (const e of hits) { if (patch === null) gone.add(e); else merge(e, structuredClone(patch)); }
+      }
+      if (gone.size) out[key] = out[key].filter(e => !gone.has(e));
+    } else if (value && typeof value === "object" && !Array.isArray(value) && out[key] && typeof out[key] === "object" && !Array.isArray(out[key])) merge(out[key], structuredClone(value));
+    else out[key] = structuredClone(value);
+  }
+  return out;
+}
+
+export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}) {
+  if (state) bp = applyState(bp, state);
+  else if (bp.states) bp = (({ states, ...rest }) => rest)(bp);
   if ((bp.objects || []).some(o => o && o.repeat !== undefined) || (bp.decor || []).some(o => o && o.repeat !== undefined)) {
     bp = { ...bp, objects: expandRepeats(bp.objects, "objects"), decor: expandRepeats(bp.decor, "decor") };
   }
@@ -309,10 +346,14 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
       // door in a back wall into the room behind: the wall rows and the ceiling row become a dark passage
       if (door.floor === undefined) throw new RmmzError(`${label}: a back door needs "floor" (a dark walkable ground tile for the passage).`);
       let carved = 0;
-      for (let y = door.y; y >= 0 && carved < 8; y--) {
-        if (getTile(map, door.x, y, 0) < TILE.A3) break; // reached the floor of the room behind
-        putGround(door.x, y, door.floor, `${label}.floor`);
-        carved++;
+      for (let k = 0; k < Math.max(1, door.width | 0 || 1); k++) {
+        let col = 0;
+        for (let y = door.y; y >= 0 && col < 8; y--) {
+          if (getTile(map, door.x + k, y, 0) < TILE.A3) break; // reached the floor of the room behind
+          putGround(door.x + k, y, door.floor, `${label}.floor`);
+          col++;
+        }
+        carved = Math.max(carved, col);
       }
       if (!carved) throw new RmmzError(`${label}: (${door.x},${door.y}) is not a wall cell. Put a back door on the lower wall-face row of the front room.`);
     } else throw new RmmzError(`${label}: unknown type "${type}". Use bottom, side or back.`);
@@ -373,6 +414,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
   // Objects by coordinate: the readable way to furnish a room. Each entry is
   // { tile, x, y, layer } with layer "object" (default), "top" or "overlay".
   const problems = [];
+  const carriers = [];      // invisible events that carry the moving light of an object tile
   const decorLights = [];   // lights and windows declared on the thing that emits them
   const decorWindows = [];
   const occupied = new Map(); // "x,y,z" -> description of what is there
@@ -395,8 +437,15 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     if (o.light) {
       // a sign, a screen, a lit shop window: the light starts at the middle of the object
       const l = typeof o.light === "object" ? o.light : { color: o.light === true ? "warm" : o.light };
-      decorLights.push({ ...emitterLight(l, o.x + t.w / 2, o.y + t.h / 2), kind: String(o.tile) });
-      if (l.flicker || l.pulse || l.blink) problems.push(`${label}: "flicker", "pulse" and "blink" need a decoration (an event the game can animate); an object tile is baked and steady. Put the light on a "decor" entry with the same tile.`);
+      // a screen, a sign, a tube two or more tiles long is a line of light, not a point
+      const wide = l.strip === undefined && !l.cone && (t.w >= 2 || t.h >= 3) ? (t.w >= t.h ? [t.w - 1, 0] : [0, t.h - 1]) : l.strip;
+      if (l.flicker || l.pulse || l.blink) {
+        // the tile is baked and steady: the game needs an event to animate, so one with no picture stands on it
+        const cx = o.x + t.w / 2, cy = o.y + t.h / 2, ix = Math.floor(cx), iy = Math.floor(cy);
+        const off = [cx - ix - 0.5, cy - iy - 0.5];
+        carriers.push({ name: `${typeof o.tile === "string" ? o.tile : "object"}_light_${o.x}_${o.y}`, x: ix, y: iy, carrier: true, through: true, priority: "below", kind: String(o.tile),
+          light: { ...l, strip: wide, dx: (l.dx || 0) + off[0], dy: (l.dy || 0) + off[1], halo: l.lift !== undefined ? undefined : (l.halo ? [l.halo[0] + off[0], l.halo[1] + off[1]] : off) } });
+      } else decorLights.push({ ...emitterLight({ ...l, strip: wide }, o.x + t.w / 2, o.y + t.h / 2), kind: String(o.tile) });
     }
     if (o.window) {
       const w = typeof o.window === "object" ? o.window : {};
@@ -601,7 +650,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     rested++;
     return [Math.round(fb.x + fb.w / 2 - (box.l + box.r) / 2 + at * room), Math.round(surface - box.b)];
   };
-  for (const raw of [...doorDecor, ...(bp.decor || [])]) {
+  for (const raw of [...doorDecor, ...carriers, ...(bp.decor || [])]) {
     const d = { ...raw };
     // "center": [x, y] places the event so that the drawn art is centred on that cell
     if (Array.isArray(d.center) && d.sheet) {
@@ -633,14 +682,15 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
   }
   for (const d of expanded) {
     if (!Number.isInteger(d.x) || !Number.isInteger(d.y) || !inBounds(map, d.x, d.y)) throw new RmmzError(`decor "${d.name || d.sheet}": position (${d.x},${d.y}) is outside the ${width}x${height} map.`);
-    if (!d.sheet && !d.tile) throw new RmmzError(`decor at (${d.x},${d.y}) needs "sheet" (a file in img/characters) or "tile" (a tile id).`);
+    if (!d.sheet && !d.tile && !d.carrier) throw new RmmzError(`decor at (${d.x},${d.y}) needs "sheet" (a file in img/characters) or "tile" (a tile id).`);
     if (d.sheet && !fs.existsSync(project.path("img", "characters", d.sheet + ".png"))) warnings.push(`decor "${d.name || d.sheet}": img/characters/${d.sheet}.png does not exist.`);
     const tile = d.tile !== undefined ? resolveTile(d.tile, tiles, "decor.tile") : null;
+    if (tile && (tile.w > 1 || tile.h > 1)) throw new RmmzError(`decor "${d.name || d.tile}": "${d.tile}" is ${tile.w}x${tile.h} tiles, and a decoration event shows a single tile. Place it under "objects", and give the decoration that carries its moving light one tile of it or a sheet.`);
     const ev = {
       id: 0, name: d.name || `decor_${d.sheet || d.tile}`, x: d.x, y: d.y,
       note: DECOR_TAG + (Array.isArray(d.offset) ? ` <offset:${Math.round(d.offset[0])},${Math.round(d.offset[1])}>` : "") + (d.note ? " " + d.note : ""),
       pages: [page({
-        image: tile ? { tileId: tile.id } : { characterName: d.sheet, characterIndex: d.index ?? 0, direction: d.direction ?? 2, pattern: d.pattern ?? 0 },
+        image: tile ? { tileId: tile.id } : { characterName: d.sheet || "", characterIndex: d.index ?? 0, direction: d.direction ?? 2, pattern: d.pattern ?? 0 },
         priority: d.priority ?? "same", through: !!d.through, stepAnime: !!d.stepAnime, walkAnime: false,
         // "animate": "directions" is for sheets whose animation runs down the four direction
         // rows instead of across the three patterns: the object keeps turning.
@@ -666,12 +716,34 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
       let bakedShare = 1;
       if (live) {
         const f = typeof l[live] === "object" ? l[live] : {};
-        const strength = Math.max(0.05, Math.min(1, f.strength ?? (live === "flicker" ? 0.35 : live === "pulse" ? 0.5 : 0.8)));
-        ev.note += ` <light:${Math.round((f.radius ?? (l.radius || 4) * (live === "flicker" ? 0.55 : 0.8)) * 10) / 10},${lightHex(l.color, `decor "${d.name || ev.name}" light.color`)},${live},${strength}>`;
+        const strength = Math.max(0.05, Math.min(1, f.strength ?? (live === "flicker" ? 0.35 : live === "pulse" ? 0.55 : 0.9)));
+        ev.note += ` <light:${Math.round((f.radius ?? (l.radius || 4) * (live === "flicker" ? 0.55 : live === "pulse" ? 1 : 1.3)) * 10) / 10},${lightHex(l.color, `decor "${d.name || ev.name}" light.color`)},${live},${strength}>`;
         // the more of the light is live, the less of it is baked: an alarm that is off is nearly dark
-        bakedShare = live === "flicker" ? 0.9 : live === "pulse" ? 0.7 : 0.35;
+        // (an alarm that blinks is almost all live: its pool comes and goes in the game)
+        bakedShare = live === "flicker" ? 0.9 : live === "pulse" ? 0.6 : 0.2;
       }
-      decorLights.push({ ...emitterLight({ ...l, intensity: (l.intensity ?? 1) * bakedShare }, at[0] + (Number.isInteger(at[0]) ? 0.5 : 0), at[1] + (Number.isInteger(at[1]) ? 0.5 : 0)), kind: String(d.sheet ? d.sheet + ":" + (d.index ?? 0) : d.tile) });
+      const ex = at[0] + (Number.isInteger(at[0]) ? 0.5 : 0), ey = at[1] + (Number.isInteger(at[1]) ? 0.5 : 0);
+      const made = emitterLight({ ...l, intensity: (l.intensity ?? 1) * bakedShare }, ex, ey);
+      // The halo belongs on what is drawn, and sprites are often drawn above their cell (a
+      // tank two tiles tall, a monitor stood on a bench, a lamp on a post): on the middle
+      // of the art, or near the top of something tall and thin.
+      if (l.halo) {
+        if (!Array.isArray(l.halo)) throw new RmmzError(`decor "${d.name || ev.name}" light.halo: [dx, dy] in tiles from the middle of its cell.`);
+        made.hx = ex + Number(l.halo[0] || 0); made.hy = ey + Number(l.halo[1] || 0);
+      } else if (l.halo === undefined && l.lift === undefined && d.sheet) {
+        try {
+          if (!sheetInfo.has(d.sheet)) sheetInfo.set(d.sheet, characterInfo(project, d.sheet));
+          const dir = { down: 2, left: 4, right: 6, up: 8 }[d.direction] ?? d.direction ?? 2;
+          const row = sheetInfo.get(d.sheet).rows.find(r => r.index === (d.index ?? 0) && r.direction === dir);
+          if (row) {
+            const px = Array.isArray(d.offset) ? d.offset : [0, 0];
+            const tall = row.bottom - row.top > 2.3 && row.right - row.left < 1.6;
+            made.hx = d.x + (row.left + row.right) / 2 + px[0] / ts;
+            made.hy = d.y + (tall ? row.top + 0.45 : (row.top + row.bottom) / 2) + px[1] / ts;
+          }
+        } catch { /* a missing sheet is reported elsewhere */ }
+      }
+      decorLights.push({ ...made, kind: String(d.kind || (d.sheet ? d.sheet + ":" + (d.index ?? 0) : d.tile)) });
     }
     if (d.window) {
       // a window on a wall: its light falls on the floor below
@@ -749,6 +821,33 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
   if ((rested || [...(bp.decor || []), ...(bp.events || [])].some(d => Array.isArray(d.offset))) && !project.plugins.some(p => p.name === OFFSET_PLUGIN && p.status)) {
     warnings.push(`"offset" is written to the event notes, but the game only applies it with the helper plugin: rmmz plugin helper ${OFFSET_PLUGIN}. Until then those objects sit on the grid.`);
   }
+  // ---- layout: a ceiling people can walk on, doors that open on bare ground ---------------
+  if (tileset && bp.ceiling !== undefined) {
+    try {
+      const c = resolveTile(bp.ceiling, tiles, "ceiling");
+      if (c && ((tileset.flags[c.id] | 0) & 0x0f) !== 0x0f) warnings.push(`The ceiling kind (${typeof bp.ceiling === "string" ? '"' + bp.ceiling + '", ' : ""}tile ${c.id}) is walkable on tileset #${tileset.id}: the mass between rooms counts as floor nobody can reach, and hides real dead ends in the check. Add it to "flags": { "block": [...] }.`);
+    } catch { /* an unknown name is reported where it is used */ }
+  }
+  if (tileset) {
+    // outdoors, where one kind of ground covers most of the map: a door should open on a path
+    const kinds = new Map();
+    let open = 0;
+    const groundKind = (x, y) => { const top = getTile(map, x, y, 1) || getTile(map, x, y, 0); return top >= TILE.A1 ? autotileKind(top) : -top; };
+    const face = lightGrid(map);
+    for (let y = 0; y < map.height; y++) for (let x = 0; x < map.width; x++) if (face[y * map.width + x] === 0 && getTile(map, x, y, 0) >= TILE.A2) { open++; const k = groundKind(x, y); kinds.set(k, (kinds.get(k) || 0) + 1); }
+    const main = [...kinds.entries()].sort((a, b) => b[1] - a[1])[0];
+    if (main && open > 150 && main[1] / open > 0.4) {
+      const bare = [];
+      for (const e of map.events) {
+        if (!e || !e.pages[0]) continue;
+        const img = e.pages[0].image;
+        if (!/door|gate/i.test(String(img.characterName) + " " + e.name)) continue;
+        if (!inBounds(map, e.x, e.y + 1) || face[e.y * map.width + e.x] === 0 || face[(e.y + 1) * map.width + e.x] !== 0) continue; // not a door in a facade
+        if (groundKind(e.x, e.y + 1) === main[0]) bare.push(`"${e.name}" (${e.x},${e.y})`);
+      }
+      if (bare.length) warnings.push(`${bare.length} door(s) open straight onto the same ground that covers most of the map: ${bare.slice(0, 6).join(", ")}${bare.length > 6 ? ", ..." : ""}. A door needs a step or a strip of paving in front of it and a path from there to the road (references/map-recipes.md, "Paths, squares and where things stand").`);
+    }
+  }
   // ---- baked light ---------------------------------------------------------
   map.note = String(map.note || "").replace(/\s*<(lightmap(-var|-glow|-shimmer)?|light-player(-switch)?|light-vignette)(:[^>]*)?>/g, "");
   let lightInfo = null;
@@ -760,9 +859,12 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     const drawn = (x, y) => inBounds(map, x, y) && !!(getTile(map, x, y, 2) || getTile(map, x, y, 3) || map.events.some(e => e && e.x === x && e.y === y && e.pages[0] && (e.pages[0].image.tileId || e.pages[0].image.characterName)));
     (spec.lights || []).forEach((l, i) => {
       if (l.source === false || !Number.isFinite(l.x) || !Number.isFinite(l.y)) return;
-      const fx = Math.floor(l.x), y0 = Math.floor(l.y - (Number(l.lift) || 0)) - 1, y1 = Math.floor(l.y) + 1;
-      for (let y = y0; y <= y1; y++) for (let x = fx - 1; x <= fx + 1; x++) if (drawn(x, y)) return;
-      throw new RmmzError(`light.lights[${i}] at (${l.x},${l.y}): nothing is drawn there that could give off light (no object tile, decoration or event within a tile). Put "light" on the lamp, sign, screen or fire that emits it, or move it onto one. If the emitter really is out of sight (light coming through a doorway, from above), say "source": false: the pool stays, without a halo.`);
+      // on the thing itself or the cell above it (a lamp head over its foot); a wall face or a
+      // pre-drawn facade tile may have its lamp or window painted in
+      const fx = Math.floor(l.x), fy = Math.floor(l.y), top = Math.floor(l.y - (Number(l.lift) || 0)) - 1;
+      for (let y = top; y <= fy; y++) if (drawn(fx, y)) return;
+      if (inBounds(map, fx, fy) && (lightGrid(map)[fy * map.width + fx] === 1 || (getTile(map, fx, fy, 0) >= TILE.A5 && getTile(map, fx, fy, 0) < TILE.A1) || (getTile(map, fx, fy, 1) >= TILE.A5 && getTile(map, fx, fy, 1) < TILE.A1))) return;
+      throw new RmmzError(`light.lights[${i}] at (${l.x},${l.y}): nothing is drawn there that could give off light (no object tile, decoration or event in that cell or above it, and it is not a wall face or a pre-drawn tile). Put "light" on the lamp, sign, screen or fire that emits it, or move it onto one. If the emitter really is out of sight (light coming through a doorway, from above), say "source": false: the pool stays, without a halo.`);
     });
     const wallGrid = lightGrid(map);
     (spec.windows || []).forEach((w, i) => {
@@ -775,7 +877,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     const windows = [...(spec.windows || []), ...decorWindows];
     for (const key of Object.keys(spec)) if (!["ambient", "lights", "windows", "sun", "shafts", "haze", "dapple", "occlusion", "bounce", "ceiling", "zones", "dark", "vignette", "shimmer", "variable", "player"].includes(key)) throw new RmmzError(`light: unknown key "${key}". Known: ambient, lights, windows, sun, shafts, haze, dapple, zones, ceiling, occlusion, bounce, dark, vignette, shimmer, variable, player.`);
     // a room can have its own ambient level: "ambient" on the room
-    const zones = [...(spec.zones || []), ...(bp.rooms || []).filter(r => r.ambient !== undefined).map(r => ({ x: r.x, y: r.y, w: r.w, h: r.h, ambient: r.ambient }))];
+    const zones = [...(spec.zones || []), ...(bp.rooms || []).filter(r => r.ambient !== undefined).map(r => ({ x: r.x, y: r.y, w: r.w, h: r.h, ambient: r.ambient, name: r.name }))];
     // what stands on the ground besides walls: it throws a shadow in the sun (solid) and
     // marks where the trees are for the shade of a canopy (solid, or drawn above the player)
     const flagsOf = tileset ? tileset.flags : null;
@@ -822,7 +924,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     if (spec.player) {
       const p = typeof spec.player === "object" ? spec.player : { radius: spec.player === true ? 3 : Number(spec.player) };
       if (!(p.radius > 0)) throw new RmmzError("light.player: give a radius in tiles, or { radius, color, switch }.");
-      map.note += ` <light-player:${p.radius},${lightHex(p.color, "light.player.color")}>`;
+      map.note += ` <light-player:${p.radius},${lightHex(p.color, "light.player.color")}${p.strength !== undefined ? "," + Math.max(0.05, Math.min(1, Number(p.strength) || 0.8)) : ""}>`;
       if (p.switch !== undefined) {
         const sw = /^\d+$/.test(String(p.switch)) ? Number(p.switch) : project.system.switches.findIndex(n => n === p.switch);
         if (sw < 1) throw new RmmzError(`light.player.switch: there is no switch named ${JSON.stringify(p.switch)}.`);
@@ -831,10 +933,21 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
       notes.push(`light: the player carries a light of ${p.radius} tile(s)${p.switch !== undefined ? " while that switch is ON" : ""}; it shows in the game, not in the static render.`);
     }
     lightInfo = { name, lights: baked.lights, litShare: baked.litShare, variable };
+    // per room: how dark it is and how much of it is lit
+    const roomLines = baked.zones.map((z, k) => {
+      let open = 0, lit = 0;
+      for (let t = 0; t < baked.zoneOf.length; t++) if (baked.zoneOf[t] === k && baked.grid[t] === 0) { open++; if (baked.tileLight[t] >= 0.12) lit++; }
+      return open ? `${z.name || "zone " + (k + 1)} ${Math.round(z.level * 100)}% ambient, ${Math.round((lit / open) * 100)}% lit` : null;
+    }).filter(Boolean);
+    if (roomLines.length) notes.push("light by room: " + roomLines.join("; ") + ".");
     const effects = [spec.sun ? `sun (${baked.sunCast} shaded spots)` : "", spec.dapple ? "canopy shade" : "", baked.shafts ? `${baked.shafts} shaft beam(s)` : "", spec.haze ? "haze" : "", zones.length ? `${zones.length} zone(s)` : ""].filter(Boolean);
     notes.push(`light: baked into img/parallaxes/${name}.png, ambient [${baked.ambient.join(",")}] (${Math.round(baked.ambientLevel * 100)}% of daylight)${baked.lights ? `, ${baked.lights} source(s) lighting ${Math.round(baked.litShare * 100)}% of the open area` : ""}${effects.length ? ", " + effects.join(", ") : ""}.${variable ? ` Strength follows variable #${variable} (0-255).` : ""}`);
     if (!lights.length && !windows.length && !spec.shafts && !spec.sun && !spec.dapple) warnings.push("light: no sources, so the map is only darkened evenly. Add \"lights\" or put \"light\" on lamp decorations.");
-    else for (const w of lightReview(map, baked, tileset, { entry: Array.isArray(bp.entry) ? bp.entry : null, dark: spec.dark })) warnings.push(w);
+    else {
+      const review = lightReview(map, baked, tileset, { entry: Array.isArray(bp.entry) ? bp.entry : null, dark: spec.dark, exits: bp.exits, chosenDark: typeof spec.ambient === "string" && ["dark", "horror", "blackout", "derelict"].includes(spec.ambient), rooms: zones.length > 0 });
+      for (const w of review.warnings) warnings.push(w);
+      for (const n of review.notes) notes.push(n);
+    }
     if (bp.mood && bp.mood.tint) warnings.push("light and mood.tint both darken the map: the result is darker than either. Keep the light and drop the tint (weather can stay).");
     if (!project.plugins.some(p => p.name === LIGHT_PLUGIN && p.status)) warnings.push(`light: the game only shows the baked light with the helper plugin: rmmz plugin helper ${LIGHT_PLUGIN}. The static render shows it either way.`);
   }
@@ -1292,28 +1405,38 @@ export function buildWorld(project, plan, { baseDir = "." } = {}) {
 
 /**
  * What a lighting artist would check on a dark map: is anything too dark to read, is
- * there a long walk with no light on the way to somewhere, are the ways out lit, are
- * there too many colours, is it lit so evenly that the dark does nothing.
- * Returns warnings; a map in daylight gets none.
+ * there a long walk with no light on the way to somewhere, are the ways in and out lit,
+ * are there too many colours, is it lit so evenly that the dark does nothing.
+ * Returns { warnings, notes }; the notes say what was checked, so a pass is not silence.
+ * A map in daylight gets neither.
  */
-function lightReview(map, baked, tileset, { entry = null, dark = null } = {}) {
-  const out = [];
-  const level = baked.ambientLevel;
-  if (level >= 0.62) return out; // daylight, dusk, a bright interior
+function lightReview(map, baked, tileset, { entry = null, dark = null, exits: declared = null, chosenDark = false, rooms = false } = {}) {
+  const out = [], notes = [];
+  const done = () => ({ warnings: out, notes });
+  const level = baked.floorLevel ?? baked.ambientLevel; // the darkest floor, when rooms have their own ambient
+  if (level >= 0.62) return done(); // daylight, dusk, a bright interior
   const W = map.width, H = map.height, T = baked.tileLight;
   const walk = (x, y) => x >= 0 && y >= 0 && x < W && y < H && baked.grid[y * W + x] === 0 && (!tileset || passableMask(map, tileset.flags, x, y) !== 0);
-  if (level < 0.3) out.push(`light: the ambient level is ${Math.round(level * 100)}% of daylight. Under about 30% the unlit parts of a map stop being readable on many screens; night usually sits at 40-55% ("night", "moonlight") and only horror goes this low on purpose.`);
+  if (level < 0.33) {
+    const text = `the darkest floor on this map is at ${Math.round(level * 100)}% of daylight`;
+    if (chosenDark) notes.push(`light: ${text}, as its ambient asks. Under about 30% the unlit parts are hard to read on many screens: the carried light ("player") and the lit route have to do the work.`);
+    else out.push(`light: ${text}. Under about 30% the unlit parts of a map stop being readable on many screens; night usually sits at 40-55% ("night", "moonlight"). If the dark is the point, say so with the ambient: "dark", "horror" or "blackout".`);
+  }
   const LIT = 0.12;
   const share = Math.round(baked.litShare * 100);
   // places left dark on purpose: "dark": [[x, y, w, h], ...]
   const onPurpose = (x, y) => Array.isArray(dark) && dark.some(r => x >= r[0] && y >= r[1] && x < r[0] + (r[2] || 1) && y < r[1] + (r[3] || 1));
 
-  // The ways people walk: from the entry to every way out and door. Corners and dead
-  // ends are meant to be dark; a long unlit run on the way to somewhere is not.
-  const exits = map.events.filter(e => e && e.pages.some(p => p.list.some(c => c.code === 201)));
+  // Ways in and out: events that transfer the player, and the cells the plan names in
+  // "exits" (a road that leaves by the edge of the map has no event on it).
+  const exits = map.events.filter(e => e && e.pages.some(p => p.list.some(c => c.code === 201))).map(e => ({ name: e.name, x: e.x, y: e.y }));
+  for (const p of Array.isArray(declared) ? declared : []) if (Array.isArray(p) && Number.isInteger(p[0]) && Number.isInteger(p[1])) exits.push({ name: `exit (${p[0]},${p[1]})`, x: p[0], y: p[1] });
   const start = entry && walk(entry[0], entry[1]) ? entry : exits.length > 1 ? [exits[0].x, exits[0].y] : null;
-  // an outdoor map lit by the moon with a campfire in it is not a street: only review routes when lamps are a system
-  if (start && baked.lights >= 4 && level < 0.58) {
+  const lightAt = (x, y) => Math.max(...[[0, 0], [0, 1], [0, -1], [1, 0], [-1, 0]].map(([dx, dy]) => (x + dx >= 0 && y + dy >= 0 && x + dx < W && y + dy < H ? T[(y + dy) * W + x + dx] : 0)));
+
+  // The ways people walk: from the entry to every way out. Corners and dead ends are meant
+  // to be dark; a long unlit run on the way to somewhere is not.
+  if (start && baked.lights >= 3) {
     const prev = new Int32Array(W * H).fill(-2);
     const q = [start[0], start[1]];
     prev[start[1] * W + start[0]] = -1;
@@ -1327,9 +1450,10 @@ function lightReview(map, baked, tileset, { entry = null, dark = null } = {}) {
         q.push(nx, ny);
       }
     }
-    let worst = null;
+    let worst = null, routes = 0;
     for (const e of exits) {
       if (prev[e.y * W + e.x] === -2 || (e.x === start[0] && e.y === start[1])) continue;
+      routes++;
       let run = 0, runCells = [];
       for (let at = e.y * W + e.x; at >= 0; at = prev[at]) {
         const x = at % W, y = Math.floor(at / W);
@@ -1338,34 +1462,44 @@ function lightReview(map, baked, tileset, { entry = null, dark = null } = {}) {
       }
       if (!worst || run > worst.run) worst = { run, cells: runCells, to: e };
     }
-    if (worst && worst.run >= 7) {
+    // how long a dark run may be depends on how dark the map is: at night you see the next pool, in a blackout you do not
+    const limit = level < 0.36 ? 6 : level < 0.5 ? 9 : 14;
+    if (worst && worst.run >= limit) {
       const mid = worst.cells[Math.floor(worst.cells.length / 2)];
-      out.push(`light: on the way from the entry to "${worst.to.name}" there are ${worst.run} tiles in a row with no light on them, around (${mid[0]},${mid[1]}). Along a route the pools should reach each other: put a lamp there, or mark the stretch as dark on purpose with "dark": [[x, y, w, h]].`);
-    }
-  }
-  if (baked.lights >= 4 && baked.litShare < 0.22 && level < 0.5) out.push(`light: ${share}% of the open area is lit. A town at night reads well with roughly half of it lit, a dungeon with a third; add sources where people walk or raise "ambient".`);
-  // lit so evenly that the dark does nothing
-  if (level < 0.44 && baked.litShare > 0.72) out.push(`light: ${share}% of the open area is lit on a map this dark, so the dark does nothing. Light the main route and what matters (a third to a half of the area) and let side rooms and passages fall back to the ambient level.`);
+      out.push(`light: on the way from the entry to "${worst.to.name}" there are ${worst.run} tiles in a row with no light on them, around (${mid[0]},${mid[1]}). On a map this dark a run of ${limit} or more loses the way: put a light there (whatever the place has: a window, a sign, a strip, a fire), or mark the stretch as dark on purpose with "dark": [[x, y, w, h]].`);
+    } else if (routes) notes.push(`light review: ${routes} route(s) from the entry checked, longest run without light ${worst ? worst.run : 0} tile(s) (limit ${limit}).`);
+    // the way in
+    if (lightAt(start[0], start[1]) < 0.1 && !onPurpose(start[0], start[1])) out.push(`light: the entry (${start[0]},${start[1]}) has no light on it. The first thing a player sees on arriving should be lit: it says where they are.`);
+  } else if (baked.lights >= 3) notes.push('light review: no route checked (the plan has no "entry", or no way out: give "exits": [[x, y], ...] for roads that leave by the edge of the map).');
+  if (baked.lights >= 4 && baked.litShare < 0.12 && level < 0.5) out.push(`light: ${share}% of the open area is lit. Even a village that is dark between its houses has about a fifth of its ground in someone's light; add sources where people walk or raise "ambient".`);
+  // lit so evenly that the dark does nothing (rooms with their own light are judged by the line per room)
+  if (!rooms && level < 0.44 && baked.litShare > 0.72) out.push(`light: ${share}% of the open area is lit on a map this dark, so the dark does nothing. Light the main route and what matters (a third to a half of the area) and let side rooms and passages fall back to the ambient level.`);
 
   // ways out that nothing lights
   const unlit = [];
-  for (const e of exits) {
-    const v = Math.max(...[[0, 0], [0, 1], [0, -1], [1, 0], [-1, 0]].map(([dx, dy]) => (e.x + dx >= 0 && e.y + dy >= 0 && e.x + dx < W && e.y + dy < H ? T[(e.y + dy) * W + e.x + dx] : 0)));
-    if (v < 0.1 && !onPurpose(e.x, e.y)) unlit.push(`"${e.name}" (${e.x},${e.y})`);
-  }
-  if (unlit.length && baked.lights >= 4) out.push(`light: ${unlit.length} way(s) out with no light on them: ${unlit.slice(0, 5).join(", ")}${unlit.length > 5 ? ", ..." : ""}. Players walk towards light: a door or exit that matters gets a lamp, a lit window or a sign; leave only the ones meant to be found dark.`);
+  for (const e of exits) if (lightAt(e.x, e.y) < 0.1 && !onPurpose(e.x, e.y)) unlit.push(`"${e.name}" (${e.x},${e.y})`);
+  if (unlit.length && baked.lights >= 3) out.push(`light: ${unlit.length} way(s) out with no light on them: ${unlit.slice(0, 5).join(", ")}${unlit.length > 5 ? ", ..." : ""}. Players walk towards light: a door or exit that matters gets a lamp, a lit window or a sign; leave only the ones meant to be found dark.`);
 
-  // colour discipline
-  const hues = [];
-  for (const c of baked.colors) {
-    const mx = Math.max(...c), mn = Math.min(...c);
+  // colour discipline, room by room when rooms have their own light
+  const NAMES = [[15, "red"], [45, "orange"], [70, "yellow"], [160, "green"], [200, "cyan"], [255, "blue"], [290, "purple"], [335, "pink"], [361, "red"]];
+  const byPlace = new Map();
+  for (const src of baked.sources || []) {
+    const t = Math.floor(src.y) * W + Math.floor(src.x);
+    const place = baked.zoneOf && t >= 0 && t < baked.zoneOf.length ? baked.zoneOf[t] : -1;
+    const c = src.color, mx = Math.max(...c), mn = Math.min(...c);
     if (mx - mn < 60) continue; // near white: no hue of its own
     let h = mx === c[0] ? ((c[1] - c[2]) / (mx - mn)) % 6 : mx === c[1] ? (c[2] - c[0]) / (mx - mn) + 2 : (c[0] - c[1]) / (mx - mn) + 4;
     h = (h * 60 + 360) % 360;
+    const hues = byPlace.get(place) || byPlace.set(place, []).get(place);
     if (!hues.some(k => Math.min(Math.abs(k - h), 360 - Math.abs(k - h)) < 38)) hues.push(h);
   }
-  if (hues.length > 3) out.push(`light: ${hues.length} different light colours on one map. A place reads as a place with one dominant colour, one contrasting accent and at most a third for a single landmark; give the rest the dominant colour or a neutral ("warm", "cold").`);
-  return out;
+  for (const [place, hues] of byPlace) {
+    if (hues.length <= 3) continue;
+    const where = place >= 0 ? `in ${baked.zones[place].name ? '"' + baked.zones[place].name + '"' : "zone " + (place + 1)}` : baked.zones && baked.zones.length ? "outside the rooms that have their own ambient" : "on one map";
+    const seen = hues.map(h => NAMES.find(n => h < n[0])[1]).join(", ");
+    out.push(`light: ${hues.length} different light colours ${where} (${seen}; near-white lights and hues within about 40 degrees of each other are not counted apart). A place reads as a place with one dominant colour, one contrasting accent and at most a third for a single landmark; give the rest the dominant colour or a neutral ("warm", "cold", "panel").`);
+  }
+  return done();
 }
 
 /**
@@ -1378,6 +1512,7 @@ function emitterLight(l, ex, ey) {
   const lifted = l.lift !== undefined;
   return {
     x: ex + (l.dx || 0), y: ey + (l.dy || 0), exact: true, radius: l.radius, color: l.color, intensity: l.intensity, glow: l.glow, cone: l.cone, strip: l.strip,
-    lift: l.lift, hx: lifted ? undefined : ex, hy: lifted ? undefined : ey, auto: !moved && !lifted,
+    // (a strip is the light itself: moved, its line of halo moves with it)
+    lift: l.lift, hx: lifted || l.strip !== undefined ? undefined : ex, hy: lifted || l.strip !== undefined ? undefined : ey, auto: !moved && !lifted,
   };
 }

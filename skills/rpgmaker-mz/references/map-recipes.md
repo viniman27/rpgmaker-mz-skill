@@ -67,7 +67,7 @@ doorway; keep `rows`/`legend` for irregular details and `objects` for furniture.
   - `back`: `x`,`y` on the *lower wall-face row* of the front room. The wall rows and the
     ceiling row behind them become a passage paved with `floor` (use a dark walkable
     ground kind). With `sheet`, a door event is placed there, drawn below the player and
-    passable; give it `"through": false, "priority": "same"` for a door that blocks.
+    passable; give it `"through": false, "priority": "same"` for a door that blocks. `index`, `direction` and `pattern` pick the door from its sheet; `width` carves the passage that many cells wide.
 - **`flags`**: passability by tile name, applied before the build: `block`, `star`,
   `pass`, `counter`, `bush`, `ladder`, `damage`. A multi-tile name flags all its cells, an
   autotile name the whole kind. This replaces separate `rmmz tileset flag` calls; it
@@ -230,6 +230,14 @@ pppppppp      pavement in front
 A settlement reads as designed when its ground follows how people move, and as random
 when paving and props are scattered to fill space.
 
+- **Facades face down the screen.** A building shows its front wall and door on its
+  south side only, so every building stands north of the road it opens on, and lanes
+  that serve houses run east-west. Plan the roads with that in mind before placing
+  anything; the build warns about a door that opens on bare ground.
+- **Two pavings rarely join flush.** Each ground autotile draws its own border (grass,
+  in the stock tilesets), so cobble beside dirt shows a thin fringe between them. Lay
+  the finer paving as an inset of plain (A5) tiles on top of the coarser one, or let
+  the fringe be a kerb and keep it straight.
 - **Every door is connected.** From each door a path runs to the road network: the door
   opens on a step or a strip of paving as wide as the door, and a path leaves it
   straight ahead before it turns. A house floating in grass with a road passing three
@@ -313,9 +321,11 @@ rmmz map build plan.json --render out.png
   | Ships, stations, labs | by room: `medbay`, `lab`, `quarters`, `bridge`, `hydroponics`, `engine_room`, `corridor`, `hangar`, `cryo`, `server_room`; states: `red_alert`, `derelict`; outside: `outpost_night` |
 | On purpose only | `dark`, `horror`: under 30% of daylight, and the build says so |
 
-  The fewer lamps a map has, the brighter its ambient must be: a field with no lamp
-  takes `moonlight`, a market full of them can take `night`; `forest_night` is bluer and
-  a little darker, for woods lit by one fire. The build prints the level as a share of
+  A village with lit windows and fires, and a street of lamps, both take `night`;
+  `moonlight` is for open country with next to no light of its own (on green ground it
+  reads as dusk if there are lamps); `forest_night` is bluer and a little darker, for
+  woods lit by one fire. The ambient multiplies the ground's own colour: blue night on
+  orange sand turns brown, so on warm ground lean the ambient towards violet. The build prints the level as a share of
   daylight ("ambient [108,126,182] (48% of daylight)"): night sits at 40-55%, a dim
   interior at 40-50%, a cave near 40%.
 - **A room with its own level**: `"ambient"` on a `rooms` entry (a storeroom at
@@ -358,12 +368,17 @@ rmmz map build plan.json --render out.png
   larger `radius` and `intensity` 1.3-1.8.
 - `"flicker": true` on a flame adds a small live glow that trembles on top of the baked
   pool (`"flicker": { "strength": 0.35, "radius": 2 }` to tune it). It shows only in the
-  game: judge flames and the player's light in a playtest picture, not in the render. `"cone": { "angle": 90, "spread": 70 }` turns a light into a spot (angle in
+  game: judge flames and the player's light in a playtest picture, not in the render.
+- **Overlapping pools** share the place: where two lights reach, the colour is their
+  mix and the level is that of one light, with a brighter heart where they pile up. A
+  dim coloured light laid over a bright one therefore tints it; it does not add. `"cone": { "angle": 90, "spread": 70 }` turns a light into a spot (angle in
   degrees: 0 right, 90 down).
-- `light.lights` (`[{ x, y, radius, color, ... }]`, a whole number is the centre of that
-  tile) is for the rare emitter that is neither an object nor a decoration, such as a
-  glowing part of a wall tile. **The build refuses a light with nothing drawn within a
-  tile of it**: a pool of light on bare ground, or on a statue or a bench that does not
+- `light.lights` (`[{ x, y, radius, color, ... }]`) is for an emitter that is neither an
+  object nor a decoration: a lamp or a window painted into a wall autotile or into a
+  pre-drawn (A5) facade tile. A whole number is the centre of that tile; a fraction is
+  an exact position measured from the tile's top-left corner (`12` is the middle of row
+  12, `12.1` is just under its top edge). **The build refuses a light on open ground
+  with nothing drawn in its cell or the one above**: a pool of light on bare ground, or on a statue or a bench that does not
   emit any, is the most common lighting mistake. To feature such an object, put a
   lamp beside it. For light that really comes from out of sight (through a doorway,
   from a skylight) say `"source": false`: the pool stays, without a halo.
@@ -397,10 +412,16 @@ rmmz map build plan.json --render out.png
 - Each pool also lifts its surroundings a little (`"bounce"`, default 0.3; 0 for hard
   pools on a stage or in a horror cellar), so neighbouring pools join instead of
   reading as separate discs.
-- **The build reviews a dark map** and warns about: an ambient under 30% of daylight;
-  a long run with no light on the way from the entry to a way out, with its
-  coordinates; ways out with no light on them; too little of the open area lit, or so
-  much that the dark does nothing; more than three light colours. Treat each warning as
+- **The build reviews a dark map** and warns about: floor darker than about a third of
+  daylight (a note, not a warning, when the ambient is `dark`, `horror`, `blackout` or
+  `derelict`); a long run with no light on the way from the entry to a way out, with
+  its coordinates; an entry or a way out with no light on it; next to nothing lit, or
+  so much that the dark does nothing; more than three light colours in one place
+  (counted room by room when rooms have their own ambient; near-white lights and close
+  hues count as one). A way out is an event that transfers the player; a road that
+  leaves by the edge of the map is named in the plan: `"exits": [[x, y], ...]`. When a
+  route was checked and passed, a note says so, and with rooms a line gives each
+  room's ambient and how much of it is lit. Treat each warning as
   a note from a lighting artist: fix it, or say it is meant with
   `"dark": [[x, y, w, h], ...]` (side passages, a back door meant to be found).
 - The picture is saved as `img/parallaxes/light_mapNNN.png` and named in the map's note
@@ -442,15 +463,29 @@ lights are one and the same object.
 
 **Lights that are lines** (`"strip"`): a floor strip, a ceiling tube, the edge of a console,
 a neon line. `"light": { "color": "cyan", "radius": 1.6, "strip": 4 }` is a horizontal
-strip four tiles long centred on the object; `"strip": [0, 3]` a vertical one;
-`{ "length": 5, "angle": 30 }` any direction. Its pool is a band and its halo a thin
+strip four tiles long in all, centred on the object; `"strip": [0, 3]` a vertical one
+three tiles long; `{ "length": 5, "angle": 30 }` any direction. `dx`/`dy` move the whole
+strip, line and pool together (half a tile to sit on art drawn at the tile's edge). An
+object two or more tiles wide is a strip of its own width by default: a screen, a
+sign, a tube. A strip tile laid with `"repeat"` gets one light per tile, each
+`"strip": 1`, which join into one line; at the default intensity several of them burn
+out, so use `"intensity": 0.7` and `"radius": 1-1.5`. A lit door frame is a strip on the
+lintel tile above the door, not a light on the door leaf. Its pool is a band and its halo a thin
 line. Strips are for sci-fi and modern places what lanterns are for a village: use a
 small `radius` (1.2-2) and let them run along the route.
 
-**Lights that move** (on a `decor` entry, shown in the game only): `"flicker"` for flames,
-`"pulse"` for a slow breath (a reactor, a beacon, a rune, an idle console), `"blink"` for
-on and off (an alarm, a failing tube). Each takes `true` or `{ "strength", "radius" }`.
-One or two moving lights on a screen draw the eye; ten are noise.
+**Lights that move** (shown in the game only): `"flicker"` for flames, `"pulse"` for a
+slow breath over about three seconds (a reactor, a beacon, a rune, an idle console),
+`"blink"` for on and off about once a second (an alarm, a failing tube; all blinking
+lights on a map go together, as one alarm). Each takes `true` or
+`{ "strength", "radius" }`. They work on `decor` and on `objects` (for a tile, an event
+with no picture is added to carry the live part). How much of the light moves: a
+flame is nine tenths baked and only trembles; a pulsing light is about half live; a
+blinking one is almost all live, so when it is off its place is nearly dark. The live
+part is a round glow that walls do not stop: keep such a light a tile or more away
+from a ceiling, and away from steady lights (it shows against the dark: on ground that is already lit there is nothing left for it to add). Judge it in the game, in two pictures taken at different moments
+(a whole-map picture shows every moving light fully on). One or two moving lights on
+a screen draw the eye; ten are noise.
 
 **Ships, stations and labs by room.** In science fiction the light is built into the set:
 strips, panels, screens, door frames. Tint it (`panel`, not `white`: pure white reads
@@ -471,11 +506,47 @@ light, because lit doors are how players find their way. Each room takes its amb
 | Server room | `server_room` | status lights (`green`, `blue`), small and many | `amber` | none |
 | Landing pad, outpost at night | `outpost_night` | `flood` lights on the yard | `taxi_blue` edge lights, `pad_green` centre line, `red` on mast tops | mast tops and the pad beacon, `blink` |
 
-States of the same place: **red alert** is `red_alert` as the ambient with the main
-lights at a third of their intensity, `alarm` beacons that `pulse`, and screens keeping
-their colour; **low power** keeps strips and door lights and drops the rest;
-**derelict** is `derelict` with one light in ten still working, the player's own light,
-and the goal glowing at the far end.
+Outside, a ship, station or outpost at night is lit by floods on pylons over the yard
+(`flood`, with `"cone"` aimed into it), edge lights round a landing pad (`taxi_blue`,
+small and close together with `repeat`), a `red` light that `blink`s on every mast top,
+lit windows and lintels on the modules, strips along the main axis, a pair of lamps at
+the gate. Give the ground outside the fence its own darker ambient with `zones`.
+
+Wall-mounted tubes light the wall and the first row of floor: a deep room or a
+corridor with a dark floor also needs strips in the floor or a lighter floor kind, and
+a room ambient high enough to carry the rest (`lab` about 78% of daylight, `corridor`
+40%, `server_room` 37%).
+
+**States of the same place.** One plan can hold the place in several conditions:
+
+```json
+"states": {
+  "alert": {
+    "new":   { "name": "Deck 2 (red alert)" },
+    "light": { "ambient": "red_alert" },
+    "rooms":   { "bridge": { "ambient": "red_alert" }, "medbay": { "ambient": "dim" } },
+    "objects": { "tube": { "light": { "intensity": 0.3 } }, "strip": { "light": { "color": "alarm" } } },
+    "decor":   { "beacon": { "light": { "color": "alarm", "radius": 4, "blink": true } }, "crew_1": null }
+  }
+}
+```
+
+`rmmz map build plan.json --state alert` builds that one; without `--state` the plan is
+built as written. In a state, `rooms`, `objects`, `decor`, `events` and `doors` are changes
+by name (objects also by tile name, which changes every one of them; `null` removes
+the entry; a list adds entries), and everything else is merged over the plan. Give
+the state its own `new` name so it is its own map. Fixtures that are drawn lit (a tube
+tile with its glow painted in) still look lit when their light is off: for a state
+with dead lights, use a fixture that has an unlit frame, or cover it.
+
+**Red alert** is `red_alert` as the ambient with the main lights at a third of their
+intensity, `alarm` beacons that `blink`, and screens keeping their colour; **low power**
+keeps strips and door lights and drops the rest; **derelict** is `derelict` with one
+light in ten still working, the player's own light, and the goal glowing at the far
+end. **Blackout** (horror): `"ambient": "blackout"` (about 17% of daylight, where the
+unlit parts really are hidden), `"bounce": 0`, `"ceiling": 0.6`, a carried light with
+`"player": { "radius": 3.5, "strength": 1 }`, strips only on the route, and one goal
+with `"intensity": 1.8` that is seen from far.
 
 ### Where lights go
 
@@ -521,7 +592,7 @@ baked into the two pictures (one multiplied, one added) and cost nothing at run 
 | Key | What it draws | Use it for |
 |---|---|---|
 | `"window"` on an object or decoration | The shape of that window thrown on the floor in front of it, with the bars of its panes: as wide as the window, starting at the foot of its wall, its edge softer the further it reaches. `length` how far (default 3), `skew` how much it leans sideways per tile of length (default 0.5, to the right; negative to the left; 0 straight), `panes` `[columns, rows]` to match the window's art, `color`, `intensity` (above 1 for hard sun), `dir` for a window in another wall: `down` (default, a back wall), `left`, `right`, `up`. Daylight through an open door in the bottom wall: `light.windows: [{ "x", "y", "width": 1, "dir": "up", "panes": [1, 1], "source": false }]`. (`light.windows: [{ x, y, width, ... }]` does the same by coordinate, and is refused where no window is drawn on the wall.) | Any room with a window in its back wall: sun by day (`sun`), moon by night (`moon`), the colour of the street's neon in a city. The strongest single cue that a room has an outside |
-| `sun` | The shadows that buildings and walls throw on open ground, and shorter ones from trees, rocks, tents and other solid objects. With `sun` the editor-style automatic wall shadows are left out (they always fall to the right); `"shadows": true` brings them back. `angle` is the way the light travels (90 straight down, 125 down and to the left), `length` in tiles (1 at noon, 2-3 late in the day), `strength` (default 0.32) | **Every outdoor map by day.** The direction of daylight is read from shadows, not from rays. One angle for the whole game world at a given hour |
+| `sun` | The shadows that buildings and walls throw on open ground, and shorter ones from trees, rocks, tents and other solid objects. **Match the art**: most tilesets paint a small shadow into fences, barrels and tree feet; look which way it falls and set `angle` to agree (the stock tilesets paint theirs to the right: `"angle": 55`; 125 is down and to the left). With `sun` the editor-style automatic wall shadows are left out (they always fall to the right); `"shadows": true` brings them back. `angle` is the way the light travels (90 straight down, 125 down and to the left), `length` in tiles (1 at noon, 2-3 late in the day), `strength` (default 0.32) | **Every outdoor map by day.** The direction of daylight is read from shadows, not from rays. One angle for the whole game world at a given hour |
 | `shafts` | Short beams, each a wedge that ends in a patch of light on the ground: one beam and a thinner one beside it per spot. `at`: `[[x, y], ...]`, the spots where the light lands (keep them two tiles or more clear of the wall behind, or there is no room for the beam); with `dapple` and no `at` they fall through the gaps of the canopy by themselves (`count`). `angle`, `length` (default 4.5 tiles), `width` (0.7), `intensity` (0.16; 0.1-0.25), `color` | Only where something lets a little light through and stops the rest: under a gap in the trees, a hole in a cave or ruin roof, a high window in a dusty hall. **Not on a street, a square or a field**: there is nothing to cut the light into beams, and the build refuses shafts with neither `at` nor `dapple`. Two or three places per map; more reads as an effect, not as light |
 | `haze` | A thin uneven veil of colour: `strength` 0.03-0.15, `color`, `scale` of the patches, `noise: false` for an even tint | Mist, dust, smoke, depth under water, the warm air of a tavern. Past 0.15 it washes the map out |
 | `dapple` | Patches of shade and flecks of sun on the ground near trees: strongest beside them, fading in a clearing, none on the crowns or on water. `strength` (0.25-0.35), `scale` (tiles, default 1.25), `sun` (the flecks), `color` (`moon` for a wood at night) | Under trees. Not on streets or indoors |

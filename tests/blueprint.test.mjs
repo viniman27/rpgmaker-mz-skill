@@ -717,10 +717,19 @@ test("light: strips, lights that move, rows by repeat, shadows of objects, one k
     const names = map.events.filter(Boolean).map(e => e.name);
     for (const n of ["tube", "tube_2", "tube_3"]) assert.ok(names.includes(n), n);
     assert.deepEqual(map.events.filter(e => e && /^tube/.test(e.name)).map(e => e.x), [2, 5, 8]);
-    assert.match(map.events.find(e => e && e.name === "beacon").note, /<light:2\.4,#ff4c42,blink,0\.8>/);
-    assert.match(map.events.find(e => e && e.name === "core").note, /<light:2\.4,#46e2f0,pulse,0\.6>/);
+    assert.match(map.events.find(e => e && e.name === "beacon").note, /<light:3\.9,#ff4c42,blink,0\.9>/);
+    assert.match(map.events.find(e => e && e.name === "core").note, /<light:3,#46e2f0,pulse,0\.6>/);
     assert.match(rmmz(root, "map", "build", (fs.writeFileSync(path.join(root, "r.json"), JSON.stringify({ ...bp, decor: [{ name: "x", x: 2, y: 12, tile: "lamp", repeat: { to: [8, 12] } }] })), path.join(root, "r.json"))).stderr, /repeat: needs "every"/);
-    assert.match(rmmz(root, "map", "build", (fs.writeFileSync(path.join(root, "r.json"), JSON.stringify({ ...bp, objects: [{ tile: "lamp", x: 3, y: 8, light: { blink: true } }] })), path.join(root, "r.json"))).stderr, /need a decoration/);
+    // a moving light on an object tile: an event with no picture carries the live part
+    fs.writeFileSync(path.join(root, "r.json"), JSON.stringify({ ...bp, new: { name: "Carrier", tileset: 1 }, decor: [], objects: [{ tile: "lamp", x: 3, y: 8, light: { color: "alarm", blink: true } }] }));
+    const car = rmmz(root, "map", "build", path.join(root, "r.json"));
+    assert.equal(car.status, 0, car.stderr + car.stdout);
+    {
+      const p2 = new Project(root);
+      const carrier = p2.map(p2.mapInfos().find(i => i && i.name === "Carrier").id).events.find(e => e && e.name === "lamp_light_3_8");
+      assert.ok(carrier && carrier.pages[0].image.characterName === "" && !carrier.pages[0].image.tileId, "an event with no picture");
+      assert.match(carrier.note, /#ff463a,blink/);
+    }
 
     // a strip lights a band: as bright at its end as at its middle, where a point light has faded
     const strip = bakeLight(map, { ambient: "dark", occlusion: 0, bounce: 0, lights: [{ x: 5, y: 12, radius: 1.5, strip: 4, glow: 0.5 }] });
@@ -752,6 +761,47 @@ test("light: strips, lights that move, rows by repeat, shadows of objects, one k
     cli = rmmz(root, "map", "build", path.join(root, "s.json"));
     assert.equal(cli.status, 0, cli.stderr + cli.stdout);
     assert.match(cli.stdout, /9 of the 9 lights are the same thing/);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("states: the same place in another condition, built from one plan", () => {
+  const root = makeProject();
+  try {
+    paint(root);
+    const bp = structuredClone(ROOMS);
+    bp.entry = [4, 13];
+    bp.decor.push({ name: "tube", x: 3, y: 11, tile: "lamp", through: true, light: { color: "panel", radius: 3 } });
+    bp.light = { ambient: "lab" };
+    bp.states = {
+      alert: {
+        new: { name: "Clinic alert" },
+        light: { ambient: "red_alert", player: { radius: 2, strength: 0.6 } },
+        rooms: { side: { ambient: "blackout" } },
+        decor: { tube: { light: { color: "alarm", blink: true } }, smoke: null },
+        objects: [{ tile: "lamp", x: 6, y: 8 }],
+      },
+    };
+    fs.writeFileSync(path.join(root, "st.json"), JSON.stringify(bp));
+    let cli = rmmz(root, "map", "build", path.join(root, "st.json"));
+    assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+    let p = new Project(root);
+    assert.doesNotMatch(p.map(3).events.find(e => e && e.name === "tube").note, /blink/);
+    cli = rmmz(root, "map", "build", path.join(root, "st.json"), "--state", "alert");
+    assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+    p = new Project(root);
+    const id = p.mapInfos().find(i => i && i.name === "Clinic alert").id;
+    assert.notEqual(id, 3, "the state is its own map");
+    const m = p.map(id);
+    assert.match(m.events.find(e => e && e.name === "tube").note, /#ff463a,blink/);
+    assert.ok(!m.events.some(e => e && e.name === "smoke"), "null removes an entry");
+    assert.match(m.note, /<light-player:2,#[0-9a-f]{6},0\.6>/);
+    assert.match(cli.stdout, /light by room: side \d+% ambient/);
+    assert.match(rmmz(root, "map", "build", path.join(root, "st.json"), "--state", "nope").stderr, /no state "nope". States: alert/);
+    bp.states.alert.decor.ghost = { light: null };
+    fs.writeFileSync(path.join(root, "st.json"), JSON.stringify(bp));
+    assert.match(rmmz(root, "map", "build", path.join(root, "st.json"), "--state", "alert").stderr, /nothing in the plan is called "ghost"/);
   } finally {
     cleanup(root);
   }
