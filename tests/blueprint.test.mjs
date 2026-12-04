@@ -886,6 +886,30 @@ test("light: the shape of a pool, sky light, reflections, solid ground", async (
     const walled = bakeLight(map, { ambient: "interior_night", occlusion: 0, lights: [big] }, { mass });
     assert.ok(at(walled.image, walled.resolution, 8.5, 11.5) < at(open.image, open.resolution, 8.5, 11.5) - 10, "no light behind the mass");
     assert.ok(at(walled.image, walled.resolution, 7.5, 11.5) < at(walled.image, walled.resolution, 8.5, 11.5), "the mass itself is darker than unlit floor");
+    // kinds of fixture: a candle has less reach than a lamp of the same radius, a glow has no bright heart
+    const kind = profile => bakeLight(map, { ambient: "interior_night", occlusion: 0, lights: [{ ...one, profile }] });
+    const lampP = kind("lamp"), candle = kind("candle"), glowP = kind("glow");
+    assert.ok(at(candle.image, candle.resolution, 6.9, 11.5) < at(lampP.image, lampP.resolution, 6.9, 11.5) - 6, "a candle falls off sooner");
+    assert.ok(at(glowP.image, glowP.resolution, 5.6, 11.5) <= at(lampP.image, lampP.resolution, 5.6, 11.5), "a glow has no brighter heart than a lamp");
+    assert.throws(() => kind("laser"), /profile: one of/);
+    // ground that glows: every cell of the named tile is an emitter and keeps its own brightness
+    const gp = structuredClone(ROOMS);
+    gp.light = { ambient: "interior_night", glowing: [{ tile: "rug" }] };
+    fs.writeFileSync(path.join(root, "g.json"), JSON.stringify(gp));
+    const gcli = rmmz(root, "map", "build", path.join(root, "g.json"));
+    assert.equal(gcli.status, 0, gcli.stderr + gcli.stdout);
+    assert.match(gcli.stdout, /[1-9]\d* source\(s\)/);
+    gp.light.glowing = [{ tile: "table" }, { tile: "nothing_like_it" }];
+    fs.writeFileSync(path.join(root, "g.json"), JSON.stringify(gp));
+    assert.match(rmmz(root, "map", "build", path.join(root, "g.json")).stderr, /tile name "nothing_like_it" is not defined/);
+    // the light knows the ground: an orange lamp on green ground is lit as green, not stained
+    const n = map.width * map.height, green = new Float32Array(n * 3), grey = new Float32Array(n * 3);
+    for (let t = 0; t < n; t++) { green.set([70, 150, 60], t * 3); grey.set([120, 120, 120], t * 3); }
+    const warm = { ...one, color: [255, 150, 60] };
+    const onGreen = bakeLight(map, { ambient: "interior_night", occlusion: 0, lights: [warm] }, { albedo: green });
+    const onGrey = bakeLight(map, { ambient: "interior_night", occlusion: 0, lights: [warm] }, { albedo: grey });
+    const ratio = im => at(im.image, im.resolution, 6.2, 11.5, 2) / at(im.image, im.resolution, 6.2, 11.5, 0);
+    assert.ok(ratio(onGreen) > ratio(onGrey) + 0.15, "whiter light where the ground is of another colour");
   } finally {
     cleanup(root);
   }

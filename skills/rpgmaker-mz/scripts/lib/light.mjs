@@ -49,6 +49,7 @@ const AMBIENT = {
 };
 const GLOW_MAX = 132; // the soft ceiling of the added picture
 const LIT_WHITE = 0.32; // how far a light's colour goes towards white on the multiplied picture
+export const PROFILES = ["lamp", "candle", "post", "fire", "spot", "glow", "flood", "screen"];
 const LIT_LEVEL = 0.8; // a fully lit spot, as a share of the map's own colours
 const SPOT1 = [[0, 0]];
 const SPOTS = [[0, 0], [0.24, 0.1], [-0.24, -0.1], [0.1, -0.24], [-0.1, 0.24]];
@@ -155,7 +156,7 @@ function blur(buf, W, H, ch, radius, passes) {
  * x, y are tile coordinates (a whole number is the centre of that tile).
  * Returns { image, glow (or null), lights, ambient, litShare, resolution }.
  */
-export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null, canopy = null, mass = null, above = null } = {}) {
+export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null, canopy = null, mass = null, above = null, albedo = null } = {}) {
   const big = map.width * map.height * (tileSize / LIGHT_SCALE) ** 2 > 2600000;
   const res = Math.max(4, Math.round(tileSize / (big ? LIGHT_SCALE * 2 : LIGHT_SCALE))); // pixels per tile in the baked pictures
   const W = map.width * res, H = map.height * res;
@@ -187,6 +188,11 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
   const glow = new Float32Array(W * H * 3);  // light added on top of the finished picture
   const emit = new Float32Array(W * H * 3);  // floor for the multiplied picture on the emitters themselves
   let hasGlow = false;
+  for (const e of spec.emitCells || []) {
+    const [ex, ey, strength = 1] = e;
+    if (!(ex >= 0 && ey >= 0 && ex < map.width && ey < map.height)) continue;
+    for (let j = 0; j < res; j++) for (let i2 = 0; i2 < res; i2++) { const o = ((ey * res + j) * W + ex * res + i2) * 3; for (let c = 0; c < 3; c++) emit[o + c] = Math.max(emit[o + c], 196 * Math.min(1, strength)); }
+  }
 
   // ---- point lights -------------------------------------------------------------
   const lights = (spec.lights || []).map((l, i) => {
@@ -204,8 +210,10 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       // ellipse wider than it is deep ("squash"), and no real pool has a compass-drawn rim
       // ("rough": how far its edge wanders; more for a flame).
       sky: l.sky ? 1.22 : 1,
+      // "profile": how this kind of fixture spreads its light (see PROFILES)
+      profile: (() => { if (l.profile === undefined || l.profile === null) return null; if (!PROFILES.includes(l.profile)) throw new RmmzError(`lights[${i}].profile: one of ${PROFILES.join(", ")}.`); return l.profile; })(),
       squash: Math.max(0.5, Math.min(1, Number(l.squash ?? (l.strip !== undefined && l.strip !== false ? 1 : 0.84)))),
-      rough: Math.max(0, Math.min(0.5, Number(l.rough ?? (l.live ? 0.2 : 0.11)))),
+      rough: Math.max(0, Math.min(0.5, Number(l.rough ?? (l.profile === "fire" ? 0.24 : l.profile === "spot" ? 0.03 : l.profile === "glow" ? 0.16 : l.live ? 0.2 : 0.11)))),
       hx: Number.isFinite(l.hx) ? l.hx : null, hy: Number.isFinite(l.hy) ? l.hy : null, pointHalo: !!l.pointHalo, live: !!l.live, liveGain: Number(l.liveGain) || 1,
       // "strip": the light is a line, not a point (half of its vector, from the middle)
       seg: (() => {
@@ -245,7 +253,10 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
   // Strips laid end to end are one light: where two meet, the brighter one counts, not
   // their sum (no bead at every joint).
   const stripK = new Float32Array(W * H), stripC = new Float32Array(W * H * 3), stripGlow = new Float32Array(W * H * 3);
-  const dayLights = lum(ambient) >= 0.62 ? 0.12 : 1;
+  const dayRoom = lum(ambient) >= 0.62 && Number(spec.ceilingDay) > 0 && Number(spec.ceilingDay) < 1; // an interior in daylight
+  const dayLights = lum(ambient) >= 0.62 ? (dayRoom ? 0.5 : 0.12) : 1;
+  const skyW = new Float32Array(W * H);  // how much sky light (through doors) reaches each spot
+  const daySources = [];                 // where daylight comes into a room: [x, y] in tiles
   const reflect = Math.max(0, Math.min(1, Number(spec.reflect === true ? 0.3 : spec.reflect) || 0)); // in daylight a lamp that is on barely shows
   const veil = new Float32Array(W * H * 3); // haze and the colour of the night: added, but not part of what "exposure" brightens
   let hasVeil = false;
@@ -319,7 +330,16 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         // bright close to the lamp, then a long soft tail: not an even disc with a rim
         const f = 1 - (de / L.radius) ** 2;
         const near = 1 / (1 + (de / (L.radius * 0.55)) ** 2);
-        const k = f * f * (0.4 + 0.6 * near) * L.intensity * shape * (seen / tried);
+        // each kind of fixture spreads its light its own way
+        const q = de / L.radius;
+        let fall = f * f * (0.4 + 0.6 * near);
+        if (L.profile === "candle") fall = f * f * (0.16 + 0.84 / (1 + (q / 0.26) ** 2));            // a bright heart, little reach
+        else if (L.profile === "post") fall *= 0.7 + 0.3 * smooth(q / 0.28) + 0.12 * smooth(1 - Math.abs(q - 0.45) / 0.3); // the head shades its own foot: a ring
+        else if (L.profile === "fire") fall = f ** 1.4 * (0.34 + 0.66 * near);                         // a long uneven tail
+        else if (L.profile === "spot") fall = smooth((1 - q) / 0.16) * (0.72 + 0.28 * (1 - q));        // even inside, a firm edge
+        else if (L.profile === "glow") fall = Math.exp(-((q * 1.9) ** 2)) * 0.95;                      // no heart at all: a crystal, a mushroom, a rune
+        else if (L.profile === "flood") fall = f * (0.55 + 0.45 * near);                               // wide and even
+        const k = fall * L.intensity * shape * (seen / tried);
         // close to the source a coloured light is paler; its colour shows in the falloff
         const wm = 0.22 * (1 - smooth(d / (L.radius * 0.4)));
         write(px, py, k, wm);
@@ -338,7 +358,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       }
       wsum[py * W + px] += k;
       const kk = Math.min(1, k);
-      if (L.sky > 1) { const a = 0.2 * (1 - Math.exp(-1.6 * k)); for (let c = 0; c < 3; c++) glow[o + c] += L.color[c] * a; hasGlow = true; }
+      if (L.sky > 1) { const a = 0.36 * (1 - Math.exp(-1.6 * k)); for (let c = 0; c < 3; c++) glow[o + c] += L.color[c] * a; hasGlow = true; skyW[py * W + px] += k; }
       for (let c = 0; c < 3; c++) {
         const v = (L.color[c] + (255 - L.color[c]) * wm) * L.sky;
         acc[o + c] += v * k;
@@ -461,6 +481,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     // the first floor cell in front of the wall the window is in
     let fx = Math.floor(w.x), fy = Math.floor(w.y), n = 0;
     while (cell(fx, fy) !== 0 && n <= 5) { fx += dx; fy += dy; n++; }
+    daySources.push([fx + 0.5, fy + 0.5]);
     if (cell(fx, fy) !== 0) throw new RmmzError(`windows: the window at (${w.x},${w.y}) has no floor in front of it within 5 cells. x, y is the window's tile on a wall; its light falls on the floor in front of that wall ("dir": down, up, left or right; down by default).`);
     const foot = vertical ? (dy > 0 ? fy + 0.12 : fy + 0.88) : (dx > 0 ? fx + 0.12 : fx + 0.88);
     const c0 = (vertical ? w.x : w.y) + w.width / 2;
@@ -855,6 +876,56 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     for (let ty = 0; ty < map.height; ty++) for (let tx = 0; tx < map.width; tx++) if (above(tx, ty)) { any = true; for (let j = 0; j < res; j++) m.fill(1, (ty * res + j) * W + tx * res, (ty * res + j) * W + (tx + 1) * res); }
     if (any) aboveB = blur(m, W, H, 1, Math.max(1, Math.round(res / 5)), 1);
   }
+  // A room in daylight is brightest where the day comes in and falls off into its depth:
+  // without that, every part of it away from a window patch is one value.
+  let dayField = null;
+  if (dayRoom && spec.depth !== false) {
+    for (const L of lights) if (L.sky > 1) daySources.push([L.x, L.y]);
+    if (daySources.length) {
+      const m = new Float32Array(W * H);
+      for (const [sx, sy] of daySources) {
+        const cx = Math.floor(sx * res), cy = Math.floor(sy * res), r = Math.round(res * 1.5);
+        for (let y = Math.max(0, cy - r); y <= Math.min(H - 1, cy + r); y++) for (let x = Math.max(0, cx - r); x <= Math.min(W - 1, cx + r); x++) m[y * W + x] = 1;
+      }
+      dayField = blur(m, W, H, 1, Math.round(res * 3.5), 2);
+      let mx = 0; for (let i = 0; i < W * H; i++) if (dayField[i] > mx) mx = dayField[i];
+      if (mx > 0) for (let i = 0; i < W * H; i++) dayField[i] /= mx; else dayField = null;
+    }
+  }
+  // "albedo": the mean colour of the ground in each cell (r, g, b per tile). Light that
+  // knows what it falls on can do three things a blind one cannot:
+  //  - a warm lamp on green grass lights it as grass (multiplied, it turns acid yellow);
+  //  - a pool keeps going across a change of paving instead of stopping at the darker one;
+  //  - the mass between rooms is set under the floor beside it, whatever its own art.
+  let albLum = null, albRef = null, massLevel = null;
+  if (albedo && albedo.length === map.width * map.height * 3) {
+    const n = map.width * map.height;
+    albLum = new Float32Array(n);
+    for (let t = 0; t < n; t++) albLum[t] = Math.max(6, 0.2126 * albedo[t * 3] + 0.7152 * albedo[t * 3 + 1] + 0.0722 * albedo[t * 3 + 2]);
+    // the level of the floor round each cell (floor cells only, five tiles across)
+    albRef = new Float32Array(n);
+    const floors = [];
+    for (let ty = 0; ty < map.height; ty++) for (let tx = 0; tx < map.width; tx++) {
+      let sum = 0, cnt = 0;
+      for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) {
+        const xx = tx + dx, yy = ty + dy;
+        if (xx < 0 || yy < 0 || xx >= map.width || yy >= map.height || grid[yy * map.width + xx] !== 0) continue;
+        sum += albLum[yy * map.width + xx]; cnt++;
+      }
+      albRef[ty * map.width + tx] = cnt ? sum / cnt : 0;
+      if (grid[ty * map.width + tx] === 0) floors.push(albLum[ty * map.width + tx]);
+    }
+    if (floors.length && ceilingLevel < 1) {
+      floors.sort((a, b) => a - b);
+      const median = floors[floors.length >> 1];
+      massLevel = new Float32Array(n);
+      for (let t = 0; t < n; t++) {
+        const near = median; // one level for the whole mass: a step in it would read as a shape
+        // no brighter than two thirds of the map's typical floor
+        massLevel[t] = Math.max(0.28, Math.min(ceilingLevel, (0.66 * near) / albLum[t]));
+      }
+    }
+  }
   const img = new Image(W, H);
   const tileLight = new Float32Array(map.width * map.height); // light added per tile, 0..1 and over
   let lit = 0;
@@ -870,7 +941,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       // On the multiplied picture a lamp is a warm white, not its full colour: the pure
       // colour would stain the map's own colours (orange over grass is brown). The hue
       // reads from the contrast with the ambient and from the halo.
-      let white = LIT_WHITE;
+      let white = LIT_WHITE, mis = 0; // mis: how unlike the light's colour and the ground's are
       if (cov) {
         // Where lights of different colours meet, the mix is their average, but no channel
         // falls under what the strongest single light gives it: a blue screen beside a
@@ -880,6 +951,22 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const c0 = lit3[i * 3] / amount, c1 = lit3[i * 3 + 1] / amount, c2 = lit3[i * 3 + 2] / amount;
         const mx = Math.max(c0, c1, c2, 1), sat = (mx - Math.min(c0, c1, c2)) / mx;
         white = 0.25 + 0.3 * sat * sat;
+        if (albLum) {
+          // A warm lamp on grass: multiplied, orange on green is an acid yellow no lawn turns
+          // under a lantern. There more of the light counts as white, and what is added on
+          // top carries its brightness with little of its hue. (Only this pair: a cyan
+          // crystal on sand or a red alarm on steel should keep their colour.) The ground's
+          // colour is read between cells, so the change has no tile edge.
+          const gx = Math.max(0, Math.min(map.width - 1.001, (px + 0.5) / res - 0.5)), gy = Math.max(0, Math.min(map.height - 1.001, (py + 0.5) / res - 0.5));
+          const x0 = Math.floor(gx), y0 = Math.floor(gy), fx = gx - x0, fy = gy - y0;
+          const at = (c, xx, yy) => albedo[(Math.min(map.height - 1, yy) * map.width + Math.min(map.width - 1, xx)) * 3 + c];
+          const mix = c => (at(c, x0, y0) * (1 - fx) + at(c, x0 + 1, y0) * fx) * (1 - fy) + (at(c, x0, y0 + 1) * (1 - fx) + at(c, x0 + 1, y0 + 1) * fx) * fy;
+          const a0 = mix(0), a1 = mix(1), a2 = mix(2);
+          const green = smooth((a1 - Math.max(a0, a2) * 1.12) / (a1 * 0.25 + 1));           // ground that is green before anything else
+          const warm = smooth((c0 - c1 * 1.08) / (c0 * 0.2 + 1)) * smooth((c1 - c2 * 1.05) / (c1 * 0.2 + 1)); // light that runs red, then green, then blue
+          mis = green * warm;
+          white = Math.min(0.9, white + 0.75 * mis);
+        }
       }
       const lit1 = c => (cov ? ((lit3[i * 3 + c] / amount) * (1 - white) + 255 * white) * LIT_LEVEL : 0);
       const r = lit1(0), g = lit1(1), b = lit1(2);
@@ -890,18 +977,25 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         if (near > 0) base = 1 - dStrength * near * smooth((0.52 - dNoise(px, py)) / 0.14);
       }
       if (dayVar && grid[Math.floor(py / res) * map.width + Math.floor(px / res)] === 0) base *= 1 - dayVar * smooth((noise((px + 0.5) / res / 12, (py + 0.5) / res / 12, 71) - 0.25) / 0.5);
+      if (dayField) base *= 0.78 + 0.22 * smooth(dayField[i] / 0.3);
       // light adds to the ambient level; the brightest channel is kept at or under white so colour survives
       const tileIndex = Math.floor(py / res) * map.width + Math.floor(px / res);
       const amb = ambField ? [ambField[i * 3], ambField[i * 3 + 1], ambField[i * 3 + 2]] : ambient;
-      const dim = grid[tileIndex] === 2 ? ceilingLevel : 1;
+      const dim = grid[tileIndex] === 2 ? (massLevel ? massLevel[tileIndex] : ceilingLevel) : 1;
+      // a pool does not stop where the paving gets darker: a little more of it there, a little less on the paler ground
+      const even = albLum && cov && grid[tileIndex] === 0 && albRef[tileIndex] ? Math.max(0.86, Math.min(1.28, (albRef[tileIndex] / albLum[tileIndex]) ** 0.35)) : 1;
       // in daylight a lamp may only add: it must not grey a bright room
       const floor = lum(amb) >= 0.62 ? 1 : 0;
-      let R = Math.max(amb[0] * base * dim * floor, amb[0] * base * dim * (1 - cov) + r * cov), G = Math.max(amb[1] * base * dim * floor, amb[1] * base * dim * (1 - cov) + g * cov), B = Math.max(amb[2] * base * dim * floor, amb[2] * base * dim * (1 - cov) + b * cov);
+      let R = Math.max(amb[0] * base * dim * floor, amb[0] * base * dim * (1 - cov) + Math.min(255, r * even) * cov), G = Math.max(amb[1] * base * dim * floor, amb[1] * base * dim * (1 - cov) + Math.min(255, g * even) * cov), B = Math.max(amb[2] * base * dim * floor, amb[2] * base * dim * (1 - cov) + Math.min(255, b * even) * cov);
       if (cov && grid[tileIndex] !== 2) {
         // the light's own colour, added: over a cool ambient a warm lamp is amber, not the
         // khaki that multiplying alone gives
         const wash = cov * 0.09 * dayLights;
-        over[i * 3] += (lit3[i * 3] / amount) * wash; over[i * 3 + 1] += (lit3[i * 3 + 1] / amount) * wash; over[i * 3 + 2] += (lit3[i * 3 + 2] / amount) * wash;
+        // (on ground of another colour what is added is the light's brightness with little of
+        // its hue: orange added to green is the acid yellow no lamp gives a lawn)
+        const lg = (lit3[i * 3] + lit3[i * 3 + 1] + lit3[i * 3 + 2]) / (3 * amount);
+        const tint = c => { const v = lit3[i * 3 + c] / amount; return v + (lg - v) * mis; };
+        over[i * 3] += tint(0) * wash; over[i * 3 + 1] += tint(1) * wash; over[i * 3 + 2] += tint(2) * wash;
         hasOver = true;
       }
       if (amount > 0.45 && grid[tileIndex] !== 2) {
@@ -909,7 +1003,9 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         // bright heart of a pool, sun on the floor, "intensity" above 1
         // (eased in: a hard start would draw a ring where the bright heart begins)
         const extra = smooth((amount - 0.45) / 1.1) * 0.24 * dayLights;
-        over[i * 3] += (lit3[i * 3] / amount) * extra; over[i * 3 + 1] += (lit3[i * 3 + 1] / amount) * extra; over[i * 3 + 2] += (lit3[i * 3 + 2] / amount) * extra;
+        const lg = (lit3[i * 3] + lit3[i * 3 + 1] + lit3[i * 3 + 2]) / (3 * amount);
+        const tint = c => { const v = lit3[i * 3 + c] / amount; return v + (lg - v) * mis; };
+        over[i * 3] += tint(0) * extra; over[i * 3 + 1] += tint(1) * extra; over[i * 3 + 2] += tint(2) * extra;
         hasOver = true;
       }
       const m = Math.max(R, G, B);
@@ -931,7 +1027,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         if (sky > 0) { over[i * 3] += 96 * sky; over[i * 3 + 1] += 112 * sky; over[i * 3 + 2] += 255 * sky; }
         hasOver = true;
       }
-      const k = (shade ? 1 - occ * Math.min(1, shade[i]) : 1) * (wide && grid[tileIndex] === 0 ? 1 - occ * 0.9 * smooth((wide[i] - 0.08) / 0.5) : 1);
+      const k = (shade ? 1 - occ * Math.min(1, shade[i]) * (1 - Math.min(1, skyW[i] * 1.5)) : 1) * (wide && grid[tileIndex] === 0 ? 1 - occ * 0.9 * smooth((wide[i] - 0.08) / 0.5) : 1);
       R *= k; G *= k; B *= k;
       const e = emit[i * 3] / 196;
       if (e > 0) { const w = smooth(e); R += (Math.max(R, 196) - R) * w; G += (Math.max(G, 196) - G) * w; B += (Math.max(B, 196) - B) * w; }

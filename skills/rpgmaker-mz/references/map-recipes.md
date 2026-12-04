@@ -325,7 +325,7 @@ rmmz map build plan.json --render out.png
   | Outdoors by day | `day`, `overcast`, `golden`, `sunset`, `forest` |
   | Outdoors, fading light | `dusk`, `evening`, `blue_hour` |
   | Outdoors at night | `moonlight` (few lamps), `night` (a lit street), `neon_night` (violet, for neon districts), `snow_night` |
-  | Interiors | `interior` (day), `clinic`, `tavern`, `candlelit`, `dim`, `interior_night` |
+  | Interiors | `interior_day` (a room in daylight), `interior` (by day with the shutters closed), `clinic`, `tavern`, `candlelit`, `dim`, `interior_night` |
   | Underground, water | `cave`, `cellar`, `underwater` |
   | Ships, stations, labs | by room: `medbay`, `lab`, `quarters`, `bridge`, `hydroponics`, `engine_room`, `corridor`, `hangar`, `cryo`, `server_room`; states: `red_alert`, `derelict`; outside: `outpost_night` |
 | On purpose only | `dark`, `horror`: under 30% of daylight, and the build says so |
@@ -528,8 +528,20 @@ lights are one and the same object.
 | City, modern or cyberpunk | shop fronts and signs, vending machines, screens and billboards, lit stairwells and windows, bus shelters, car lights, a fire in a barrel; street lamps only along the main street | the brightest light belongs to what sells something; alleys get one source at most |
 | Forest, wilds | a campfire, a lantern at a tent or a signpost, fireflies and glowing mushrooms or flowers (small, `green`/`teal`/`lime`, radius 1-1.5, low intensity, in clusters of three to five), moonlight on water, a shrine's candles | at the clearing, the crossing, the water's edge; never along the path at even steps |
 | Interior | the hearth, candles on tables and in a chandelier, wall sconces, a lamp on the desk, the glow of the next room through a doorway, the windows (sun by day, moon by night) | where people sit and work; corners and storerooms stay dim |
-| Cave, dungeon, ruin | torches in sconces and braziers on the route, glowing crystals or fungus, lava and embers (`fire`, `pulse`), a shaft from a hole in the roof, runes or a portal (`purple`, `cyan`, `pulse`) | on the main route and at what matters; the player's own light does the rest |
+| Cave, dungeon, ruin | torches in sconces and braziers on the route, glowing crystals or fungus, lava (`"glowing"`) and embers, a shaft from a hole in the roof, runes or a portal (`purple`, `cyan`, `pulse`) | on the main route and at what matters; the player's own light does the rest |
 | Ship, station, lab | **strips** in the floor and along the walls, ceiling tubes, screens and consoles, door frames, status lights, the reactor or engine glow, cryo pods and tanks, a viewport with starlight; alarm beacons | strips mark the way, screens mark what can be used, one strong colour marks the room's purpose |
+
+**Ground that glows** (`"glowing"`): lava, molten metal, a glowing pool, a lit floor. It is
+not an object, so it cannot carry `"light"`; name its tile instead:
+`"light": { "glowing": [{ "tile": "lava" }, { "tile": "lavafall", "radius": 3 }] }`. Every
+cell of that tile (autotile: of that kind) keeps its own brightness instead of being
+darkened with the room, and light is laid along the edge of each patch and thinly
+inside it, so a river glows along its whole length and a pool by its shape. `color`
+(default `fire`), `radius` (3.6), `intensity` (1), `every` (2: a light on every second
+edge cell), `self` (0.9: how bright the tile itself stays), `profile`. It is steady: for
+a pulse, add one or two `light.lights` with `"source": false, "pulse": true` at the
+heart of the largest pool. Do not ring such a patch with an impassable ground tile of
+another kind (a crust): impassable bare ground stops light.
 
 **Lights that are lines** (`"strip"`): a floor strip, a ceiling tube, the edge of a console,
 a neon line. `"light": { "color": "cyan", "radius": 1.6, "strip": 4 }` is a horizontal
@@ -638,6 +650,28 @@ with `"intensity": 1.8` that is seen from far.
   which suits only a spotlight on a stage). On a wall face the light is not squashed.
   What stands above the ground (a tree crown, a roof edge, the head of a pylon) takes
   under half of a pool that reaches it: the lamp is below it.
+- **Each kind of fixture spreads its light its own way** (`"profile"`). The build picks
+  one from what the light is called, and the plan can say it:
+
+  | Profile | Spread | Picked for |
+  |---|---|---|
+  | `lamp` | bright near the lamp, a long soft tail | anything else |
+  | `candle` | a bright heart and little reach | `"color": "candle"` |
+  | `fire` | a long uneven tail, a rim that wanders | `fire`, `torch` |
+  | `post` | a ring: the head shades its own foot | a light with `"lift"` 0.8 or more (a street lamp) |
+  | `screen` | thrown forwards, down the screen, not behind | `screen`, `console`, `holo` |
+  | `glow` | no bright heart at all | crystals, pods, plants, runes: `cyan`, `teal`, `green`, `purple`, `magenta`, `lime`, `pod`, `reactor`, `grow` |
+  | `flood` | wide and even inside its cone | `flood` or `halogen` with `aim` |
+  | `spot` | even inside, a firm edge | only when asked: a stage, a searchlight, an interrogation lamp |
+
+  A row of the same fixture is still a row of the same fixture: it is the mix of kinds
+  on a screen (two sconces, a hearth, candles on the tables) that stops a map from
+  looking stamped, not making each sconce different.
+- **The light knows what it falls on.** The build reads the mean colour of the ground in
+  every cell. A warm lamp on grass lights it as grass (multiplied blindly, orange on
+  green is an acid yellow); a pool carries on across a change of paving instead of
+  stopping at the darker one; and the mass between rooms is held to two thirds of the
+  map's typical floor whatever its own art. `"albedo": false` in `light` turns all three off.
 - **No two alike.** The build varies each point light a little in size and strength
   by where it stands, so a row of the same lamp does not look stamped. Vary them
   yourself where it means something: the lamp by the door stronger, the one at the
@@ -673,7 +707,7 @@ baked into the two pictures (one multiplied, one added) and cost nothing at run 
 
 | Key | What it draws | Use it for |
 |---|---|---|
-| `"window"` on an object or decoration | The shape of that window thrown on the floor in front of it, with the bars of its panes: as wide as the window, starting at the foot of its wall, its edge softer the further it reaches. `length` how far (default 3), `skew` how much it leans sideways per tile of length (default 0.5, to the right; negative to the left; 0 straight), `panes` `[columns, rows]` to match the window's art, `color`, `intensity` (above 1 for hard sun), `dir` for a window in another wall: `down` (default, a back wall), `left`, `right`, `up`. Daylight through the doors in the bottom wall of an interior: `"doorLight": true` in `light` lets it in at every such door of the plan, as a soft fan of sky light that fades into the room and is added on top, so it shows in a room that is already bright (not a beam: the sun that comes through the back windows cannot also come through the front door). `{ "length": 4, "intensity": 0.8, "spread": 150, "color": [238, 242, 255] }` to tune it; `moon` and 0.4 at night; for one door only, `light.windows: [{ "x", "y", "width": 1, "dir": "up", "panes": [1, 1], "source": false }]`. (`light.windows: [{ x, y, width, ... }]` does the same by coordinate, and is refused where no window is drawn on the wall.) | Any room with a window in its back wall: sun by day (`sun`), moon by night (`moon`), the colour of the street's neon in a city. The strongest single cue that a room has an outside |
+| `"window"` on an object or decoration | The shape of that window thrown on the floor in front of it, with the bars of its panes: as wide as the window, starting at the foot of its wall, its edge softer the further it reaches. `length` how far (default 3), `skew` how much it leans sideways per tile of length (default 0.5, to the right; negative to the left; 0 straight), `panes` `[columns, rows]` to match the window's art, `color`, `intensity` (above 1 for hard sun), `dir` for a window in another wall: `down` (default, a back wall), `left`, `right`, `up`. Daylight through the doors in the bottom wall of an interior: `"doorLight": true` in `light` lets it in at every such door of the plan, as a soft fan of sky light that fades into the room and is added on top, so it shows in a room that is already bright (not a beam: the sun that comes through the back windows cannot also come through the front door). `{ "length": 4, "intensity": 0.8, "spread": 170, "color": [238, 242, 255] }` to tune it; `moon` and 0.4 at night; for one door only, `light.windows: [{ "x", "y", "width": 1, "dir": "up", "panes": [1, 1], "source": false }]`. (`light.windows: [{ x, y, width, ... }]` does the same by coordinate, and is refused where no window is drawn on the wall.) | Any room with a window in its back wall: sun by day (`sun`), moon by night (`moon`), the colour of the street's neon in a city. The strongest single cue that a room has an outside |
 | `sun` | Daylight with a direction, in layers: the sunlit ground is lifted towards a warm white (`"shine"`, default 0.2), brighter towards the side the sun is on; shadows are laid over it, tinted blue-violet and lit a little by the sky, crisp where they leave their caster and softer towards the tip. Buildings throw shadows as long as they are tall (wall rows and roof rows); trees, posts, rocks and fences throw theirs from the foot, thin for thin things. `strength` default 0.42; `variation` (default 0.13; none where `dapple` already breaks the light up) lets the sunlit ground differ a little from place to place, in broad soft sweeps a dozen tiles across, so a field is not one value from edge to edge (0 for none). The edge of a wood or a rock mass throws a shadow as long as a tree's. On a night ambient `sun` is the moon: its shadows are faint (0.14, never over 0.2) so they do not compete with lamps. **Match the art**: most tilesets paint a small shadow into fences, barrels and tree feet; look which way it falls and set `angle` to agree (the stock tilesets paint theirs to the right: `"angle": 55`; 125 is down and to the left). With `sun` the editor-style automatic wall shadows are left out (they always fall to the right); `"shadows": true` brings them back. `angle` is the way the light travels (90 straight down, 125 down and to the left), `length` in tiles (1 at noon, 2-3 late in the day), `strength` (default 0.32) | **Every outdoor map by day.** The direction of daylight is read from shadows, not from rays. One angle for the whole game world at a given hour |
 | `shafts` | Short beams, each a wedge that ends in a patch of light on the ground: one beam and a thinner one beside it per spot. `at`: `[[x, y], ...]`, the spots where the light lands (keep them two tiles or more clear of the wall behind, or there is no room for the beam); with `dapple` and no `at` they fall through the gaps of the canopy by themselves (`count`). `angle`, `length` (default 4.5 tiles), `width` (0.7), `intensity` (0.16; 0.1-0.25), `color` | Only where something lets a little light through and stops the rest: under a gap in the trees, a hole in a cave or ruin roof, a high window in a dusty hall. **Not on a street, a square or a field**: there is nothing to cut the light into beams, and the build refuses shafts with neither `at` nor `dapple`. Two or three places per map; more reads as an effect, not as light |
 | `haze` | A thin uneven veil of colour: `strength` 0.03-0.15, `color`, `scale` of the patches, `noise: false` for an even tint | Mist, dust, smoke, depth under water, the warm air of a tavern. Past 0.15 it washes the map out |
@@ -701,10 +735,26 @@ Which effects go where:
 | Dusk | `ambient` `dusk` or `evening`, `sun` with `length` 3 or more, the first lamps at `intensity` 0.6 | full-strength lamps, shafts |
 | Forest, garden | `ambient` `forest` or `golden`, `sun` (each tree, rock and post throws its own shadow from its foot), `dapple` at 0.15-0.25 so those shadows still read, shafts through the canopy | lamps by day, `dapple` over 0.3 |
 | Forest at night | `ambient` `forest_night`, one fire or lantern, `dapple` with `"color": "moon"` | lamps along the path, `haze` over 0.03 |
-| Interior by day | `ambient` `interior_day` (a room in daylight is close to the art's own level, with walls and ceilings a step under the floor; `interior` is a room with the shutters closed), `"window"` on each window (`sun`), `"doorLight": true` for the way in | lamps as bright as the windows |
+| Interior by day (see **A room by day** below) | `ambient` `interior_day` (a room in daylight is close to the art's own level, with walls and ceilings a step under the floor; `interior` is a room with the shutters closed), `"window"` on each window (`sun`), `"doorLight": true` for the way in | lamps as bright as the windows |
 | Interior at night | lamps and screens, `"window"` in `moon` at low intensity, `vignette` | sunlight colours |
 | Ship, station, lab | `ambient` `dim` or `interior_night` tinted to the room (`[104,120,150]` cold, `[130,112,104]` engine room), strips along the route, screens, one accent colour per room; `blink` in `red` for an alarm state | warm lamps, `sun`, `dapple`, more than two accents |
 | Cave, ruin, cellar | `ambient` `cave`, torches with `flicker` on the main route only, shafts `at` each hole in the roof, `light.player` for the dark parts | `sun`, `dapple`, light in every passage |
+
+**A room by day.** Give it `"ambient": "interior_day"`, `"window"` on each window and
+`"doorLight": true`. The build then does the rest: walls and ceilings sit a step under
+the floor; the room is brightest where the day comes in and falls off into its depth
+(about a fifth darker at the far side; `"depth": false` for none); lamps that are lit
+show at half strength (they have no sun to compete with, unlike a street lamp at
+noon); the doorway has no contact shadow. Window patches read best on a calm floor: on
+a busy pattern (a marble check) they break into blotches, so lay a plain floor or a
+carpet where they fall. A dimmer side room takes `"ambient"` on its room (`candlelit`,
+`interior`). The tone line for such a map may say "dark map" when a dim room pulls its
+level down; judge it against the day row if the main room is the bright one.
+
+**A lit hearth** is the fireplace tile (drawn unlit in the stock art) with a flame on the
+same cell: `{ "name": "hearth", "x": 20, "y": 9, "sheet": "!Flame", "index": 3,
+"direction": 8, "priority": "above", "through": true, "light": { "color": "fire",
+"radius": 4, "flicker": true } }` in `decor` (the sheet's eight blocks are indexes 0-7; open the PNG in img/characters to pick the flame you want).
 
 After the build, look at the picture and check each bright spot against this: can you
 point at what emits it? Does every window that has light on the floor exist on the

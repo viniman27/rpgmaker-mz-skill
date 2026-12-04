@@ -916,6 +916,27 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
       for (let x = x0; x <= x1; x++) if (drawn(x, y)) return;
       throw new RmmzError(`light.windows[${i}] at (${w.x},${w.y}): no window is drawn on the wall there, so the light would come out of a bare wall. Place the window first (an object tile or a decoration; "window": {...} on the decoration adds its light), or say "source": false for an opening that is out of sight (a skylight).`);
     });
+    // "glowing": ground that gives light itself (lava, molten metal, a glowing pool, a lit
+    // floor): every cell of that tile is an emitter. The light is laid along the edge of
+    // each patch and thinly inside it, so a river glows along its whole length.
+    const emitCells = [];
+    (spec.glowing || []).forEach((g, gi) => {
+      if (!g || g.tile === undefined) throw new RmmzError(`light.glowing[${gi}]: needs "tile" (a name from "tiles" or a tile id).`);
+      const t = resolveTile(g.tile, tiles, `light.glowing[${gi}].tile`);
+      const same = id => !!id && (isAutotile(t.id) ? isAutotile(id) && autotileKind(id) === autotileKind(t.id) : id === t.id);
+      const is = (x, y) => inBounds(map, x, y) && [0, 1, 2, 3].some(z => same(getTile(map, x, y, z)));
+      const every = Math.max(1, Math.round(Number(g.every) || 2));
+      let count = 0;
+      for (let y = 0; y < map.height; y++) for (let x = 0; x < map.width; x++) {
+        if (!is(x, y)) continue;
+        emitCells.push([x, y, g.self ?? 0.9]);
+        const edge = !is(x + 1, y) || !is(x - 1, y) || !is(x, y + 1) || !is(x, y - 1);
+        if (!(edge ? (x + y) % every === 0 : x % (every + 1) === 0 && y % (every + 1) === 0)) continue;
+        lights.push({ x: x + 0.5, y: y + 0.5, exact: true, radius: g.radius ?? 3.6, color: g.color ?? "fire", intensity: g.intensity ?? 1, source: false, profile: g.profile ?? "lamp", rough: 0.2, squash: 1 });
+        count++;
+      }
+      if (!count && !emitCells.length) throw new RmmzError(`light.glowing[${gi}]: no cell of the map has the tile "${g.tile}".`);
+    });
     const windows = [...(spec.windows || []), ...decorWindows];
     // "doorLight": daylight (or any light) coming in through the doors of the plan. A door
     // in the bottom wall throws it up into the room, a door in a side wall across it.
@@ -927,12 +948,33 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
         if (type === "bottom") lights.push({ x: door.x + (door.width || 1) / 2, y: door.y - 0.08, exact: true, radius: (dl.length ?? 4) + 1, color: dl.color ?? [238, 242, 255], intensity: dl.intensity ?? 0.8, cone: { angle: 270, spread: dl.spread ?? 170 }, source: false, sky: true, rough: 0.05, squash: 1 });
       }
     }
-    for (const key of Object.keys(spec)) if (!["ambient", "lights", "windows", "sun", "shafts", "haze", "dapple", "occlusion", "bounce", "ceiling", "zones", "dark", "exposure", "grade", "doorLight", "mass", "reflect", "vignette", "shimmer", "variable", "player"].includes(key)) throw new RmmzError(`light: unknown key "${key}". Known: ambient, lights, windows, sun, shafts, haze, dapple, zones, ceiling, occlusion, bounce, dark, exposure, vignette, shimmer, variable, player.`);
+    for (const key of Object.keys(spec)) if (!["ambient", "lights", "windows", "sun", "shafts", "haze", "dapple", "occlusion", "bounce", "ceiling", "zones", "dark", "exposure", "grade", "doorLight", "mass", "reflect", "albedo", "depth", "glowing", "vignette", "shimmer", "variable", "player"].includes(key)) throw new RmmzError(`light: unknown key "${key}". Known: ambient, lights, windows, sun, shafts, haze, dapple, zones, ceiling, occlusion, bounce, dark, exposure, vignette, shimmer, variable, player.`);
     // a room can have its own ambient level: "ambient" on the room
     const zones = [...(spec.zones || []), ...(bp.rooms || []).filter(r => r.ambient !== undefined).map(r => ({ x: r.x, y: r.y, w: r.w, h: r.h, ambient: r.ambient, name: r.name }))];
     // what stands on the ground besides walls: it throws a shadow in the sun (solid) and
     // marks where the trees are for the shade of a canopy (solid, or drawn above the player)
     const flagsOf = tileset ? tileset.flags : null;
+    // the mean colour of the ground in each cell, from the tiles on the two ground layers
+    let albedo = null;
+    if (tileset && spec.albedo !== false) {
+      try {
+        const art = new TilesetArt(project, tileset), ts = art.size, memo = new Map(), cellImg = new Image(ts, ts);
+        albedo = new Float32Array(map.width * map.height * 3);
+        for (let y = 0; y < map.height; y++) for (let x = 0; x < map.width; x++) {
+          const a = getTile(map, x, y, 0), b = getTile(map, x, y, 1), key = a + "," + b;
+          let c = memo.get(key);
+          if (!c) {
+            cellImg.fill(0, 0, ts, ts, [0, 0, 0, 255]);
+            art.draw(cellImg, a, 0, 0); art.draw(cellImg, b, 0, 0);
+            let r = 0, g = 0, bl = 0;
+            for (let i = 0; i < ts * ts * 4; i += 4) { r += cellImg.data[i]; g += cellImg.data[i + 1]; bl += cellImg.data[i + 2]; }
+            c = [r / (ts * ts), g / (ts * ts), bl / (ts * ts)];
+            memo.set(key, c);
+          }
+          albedo.set(c, (y * map.width + x) * 3);
+        }
+      } catch { albedo = null; }
+    }
     const objectAt = (x, y, test) => inBounds(map, x, y) && [2, 3].some(z => { const id = getTile(map, x, y, z); return id && flagsOf && test(flagsOf[id] || 0); });
     const solid = (x, y) => objectAt(x, y, f => (f & 0x10) === 0 && (f & 0x0f) === 0x0f);
     const canopy = (x, y) => objectAt(x, y, f => (f & 0x10) !== 0 || (f & 0x0f) === 0x0f);
@@ -989,7 +1031,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
     // a pool far from what emits it
     const adrift = decorLights.filter(l => l.hx !== undefined && l.strip === undefined && !l.pointHalo && Math.hypot(l.x - l.hx, l.y - l.hy) > 1.6);
     if (adrift.length) warnings.push(`light: ${adrift.length} light(s) have their pool more than a tile and a half from the thing that emits them (${adrift.slice(0, 5).map(l => `${l.kind} at (${Math.floor(l.hx)},${Math.floor(l.hy)})`).join(", ")}${adrift.length > 5 ? ", ..." : ""}). A pool on the ground with its lamp somewhere else reads as a light with no source. Leave "dx"/"dy" out for things on a wall (the light finds the foot of the wall by itself), and use "lift" only for a lamp on a pole.`);
-    const baked = bakeLight(map, { ...spec, lights, windows, zones, ceilingDay: (bp.rooms || []).length && !spec.sun ? 0.7 : 1 }, { tileSize: project.system.tileSize || 48, solid, canopy, mass, above });
+    const baked = bakeLight(map, { ...spec, lights, windows, zones, emitCells, ceilingDay: (bp.rooms || []).length && !spec.sun ? 0.7 : 1 }, { tileSize: project.system.tileSize || 48, solid, canopy, mass, above, albedo });
     if (spec.shafts && typeof spec.shafts === "object" && spec.shafts.intensity > 0.4) warnings.push(`light.shafts.intensity ${spec.shafts.intensity}: over about 0.35 the patch where the beam lands burns out. A shaft is the faintest light on a map; to make the spot matter, clear other lamps away from it instead.`);
     const hot = lights.filter(l => l && l.intensity > 2.2).length;
     if (hot) warnings.push(`light: ${hot} light(s) with "intensity" over 2.2. Past about 1.8 a light only burns out the map under it; make it larger ("radius") or remove its neighbours instead.`);
@@ -1628,8 +1670,22 @@ function emitterLight(l, ex, ey) {
   }
   const moved = l.dx !== undefined || l.dy !== undefined;
   const lifted = l.lift !== undefined;
+  // The kind of fixture, when the plan does not say: read from what the light is called.
+  // A lamp on a post shades its own foot, a candle has little reach, a screen shines
+  // forwards (down the screen), a crystal has no bright heart.
+  let profile = l.profile;
+  if (profile === undefined && l.strip === undefined && typeof l.color === "string") {
+    const c = l.color;
+    if (c === "candle") profile = "candle";
+    else if (c === "fire" || c === "torch") profile = "fire";
+    else if (c === "screen" || c === "console" || c === "holo") profile = "screen";
+    else if (c === "flood" || c === "halogen") profile = l.cone ? "flood" : undefined;
+    else if (["pod", "reactor", "grow", "lime", "teal", "purple", "cyan", "magenta", "green"].includes(c) && !l.cone) profile = "glow";
+    else if (lifted && Number(l.lift) >= 0.8 && !l.cone) profile = "post";
+  }
+  if (profile === "screen" && l.cone === undefined) l = { ...l, cone: { angle: 90, spread: 170 } };
   return {
-    x: ex + (l.dx || 0), y: ey + (l.dy || 0), exact: true, radius: l.radius, color: l.color, intensity: l.intensity, glow: l.glow, cone: l.cone, strip: l.strip, squash: l.squash, rough: l.rough,
+    x: ex + (l.dx || 0), y: ey + (l.dy || 0), exact: true, radius: l.radius, color: l.color, intensity: l.intensity, glow: l.glow, cone: l.cone, strip: l.strip, squash: l.squash, rough: l.rough, profile,
     // (a strip is the light itself: moved, its line of halo moves with it)
     lift: l.lift, hx: lifted || (l.strip !== undefined && moved) ? undefined : ex, hy: lifted || (l.strip !== undefined && moved) ? undefined : ey, auto: !moved && !lifted,
   };
