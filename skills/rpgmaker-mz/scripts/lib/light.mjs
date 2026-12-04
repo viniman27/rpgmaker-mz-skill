@@ -1041,9 +1041,10 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     // (walls and roofs by their highlights: every cell of one plaster wall has the same ones, whatever
     // windows or beams lower its mean, so the wall comes out one tone; ground by its mean)
     const kindHere = grid[Math.floor(py / res) * map.width + Math.floor(px / res)];
-    const art = kindHere !== 0 && hiArt ? hiArt : albedo && albedo.length === map.width * map.height * 3 ? albedo : null;
+    const art = hiArt || (albedo && albedo.length === map.width * map.height * 3 ? albedo : null); // (by the highlights of the art: its brightest pixels are what burns first)
     const cur = art ? (between(art, px, py, c) * Math.min(255, level)) / 255 : 150;
-    return Math.max(0, 255 - cur) * Math.min(0.55, Math.max(0, amount));
+    const room = Math.max(1, 246 - cur); // (a little under white: at white the texture is gone)
+    return room * (1 - Math.exp(-(cur * Math.max(0, amount)) / room));
   };
   const roomAt = (px, py, levels) => {
     if (!hiArt) return 1;
@@ -1190,7 +1191,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const lit = (1 - (cast ? cast[i] : 0)) * (0.82 + 0.36 * side) * (0.92 + 0.16 * noise(px / res / 16, py / res / 16, 31)) * (dStrength ? base : 1);
         const pale = albLum ? smooth((albLum[tileIndex] - 170) / 70) : 0;
         const add = shine * lit * (1 - 0.8 * pale);
-        { const lv = [R, G, B]; for (let c = 0; c < 3; c++) over[i * 3 + c] += shoulder(px, py, c, lv[c], (shineColor[c] / 255) * add * 2.4); }
+        { const lv = [R, G, B]; for (let c = 0; c < 3; c++) over[i * 3 + c] += shoulder(px, py, c, lv[c], (shineColor[c] / 255) * add * 1.6); }
         // the shade is lit by the sky: a little blue-violet light, where the sun gives none
         const sky = cast ? cast[i] * castStrength * (0.15 - 0.05 * warmGround) : 0;
         if (sky > 0) { over[i * 3] += 96 * sky; over[i * 3 + 1] += 112 * sky; over[i * 3 + 2] += 255 * sky; }
