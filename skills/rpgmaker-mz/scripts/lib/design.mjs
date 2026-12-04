@@ -1074,8 +1074,9 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
       l.y = (l.hy + end) / 2;
       l.strip = [0, end - l.hy];
       l.pointHalo = true;
-      l.radius = Math.max(1.4, radius * 0.72);
-      l.intensity = (l.intensity ?? 1) * (rows === 1 ? 0.9 : rows === 2 ? 0.75 : 0.6);
+      const glassy = (Number(l.pane) || 0) > 0 || /win|glass|pane/i.test(String(l.kind || ""));
+      l.radius = Math.max(1.4, radius * (glassy ? 0.72 : 0.95));
+      l.intensity = (l.intensity ?? 1) * (glassy ? (rows === 1 ? 0.9 : rows === 2 ? 0.75 : 0.6) : (rows === 1 ? 1 : rows === 2 ? 0.92 : 0.85));
     }
     lights.push(...spills);
     // a pool far from what emits it
