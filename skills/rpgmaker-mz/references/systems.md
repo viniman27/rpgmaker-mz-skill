@@ -87,7 +87,7 @@ export default async ({ project, ops, setList, cond }) => {
   blueprint event that is two keys, by name, and they survive every rebuild and world
   build: `"switches": { "clock_indoors": true }, "commonEvent": "Clock: apply time of day"`. A
   blueprint map with its own `mood` should not also be tinted by the clock: pick one.
-- With baked light (`map-recipes.md`), outdoor maps name a strength variable in their
+- With baked light (`map-light.md`), outdoor maps name a strength variable in their
   blueprint (`"light": { "variable": "clock_darkness", ... }`) and "apply" sets that
   variable per phase (0 by day, about 120 at dusk, 255 at night) instead of tinting the
   screen. Interiors then need no indoors switch at all.

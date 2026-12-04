@@ -445,7 +445,10 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
         const off = [cx - ix - 0.5, cy - iy - 0.5];
         carriers.push({ name: `${typeof o.tile === "string" ? o.tile : "object"}_light_${o.x}_${o.y}`, x: ix, y: iy, carrier: true, through: true, priority: "below", kind: String(o.tile),
           light: { ...l, strip: wide, dx: (l.dx || 0) + off[0], dy: (l.dy || 0) + off[1], halo: l.lift !== undefined ? undefined : (l.halo ? [l.halo[0] + off[0], l.halo[1] + off[1]] : off) } });
-      } else decorLights.push({ ...emitterLight({ ...l, strip: wide }, o.x + t.w / 2, o.y + t.h / 2), kind: String(o.tile) });
+      } else {
+        const pane = l.pane ?? (/win|glass|pane/i.test(String(o.tile)) ? 0.6 : 0);
+        decorLights.push({ ...emitterLight({ ...l, strip: wide }, o.x + t.w / 2, o.y + t.h / 2), kind: String(o.tile), pane: pane === true ? 0.6 : Number(pane) || 0, paneBox: [o.x, o.y, t.w, t.h] });
+      }
     }
     if (o.window) {
       const w = typeof o.window === "object" ? o.window : {};
@@ -1592,17 +1595,27 @@ function lightReview(map, baked, tileset, { entry = null, dark = null, exits: de
   // The ways people walk: from the entry to every way out. Corners and dead ends are meant
   // to be dark; a long unlit run on the way to somewhere is not.
   if (start && baked.lights >= 3) {
-    const prev = new Int32Array(W * H).fill(-2);
-    const q = [start[0], start[1]];
-    prev[start[1] * W + start[0]] = -1;
-    for (let i = 0; i < q.length; i += 2) {
-      const x = q[i], y = q[i + 1];
-      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        const nx = x + dx, ny = y + dy;
-        if (nx < 0 || ny < 0 || nx >= W || ny >= H || prev[ny * W + nx] !== -2) continue;
-        if (!walk(nx, ny) && !exits.some(e => e.x === nx && e.y === ny)) continue;
-        prev[ny * W + nx] = y * W + x;
-        q.push(nx, ny);
+    // (people follow the light: the route checked is the one a player would take, along
+    // the lit road, not the shortest line across a dark field)
+    const prev = new Int32Array(W * H).fill(-2), dist = new Float64Array(W * H).fill(Infinity);
+    const buckets = new Map();
+    const put = (c, x, y) => { let b = buckets.get(c); if (!b) buckets.set(c, (b = [])); b.push(x, y); };
+    dist[start[1] * W + start[0]] = 0; prev[start[1] * W + start[0]] = -1; put(0, start[0], start[1]);
+    for (let c = 0, idle = 0; buckets.size && idle < 12; c++) {
+      const b = buckets.get(c);
+      if (!b) { idle++; continue; }
+      idle = 0; buckets.delete(c);
+      for (let i = 0; i < b.length; i += 2) {
+        const x = b[i], y = b[i + 1];
+        if (dist[y * W + x] < c) continue;
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const nx = x + dx, ny = y + dy;
+          if (nx < 0 || ny < 0 || nx >= W || ny >= H) continue;
+          if (!walk(nx, ny) && !exits.some(e => e.x === nx && e.y === ny)) continue;
+          const nc = c + (lightAt(nx, ny) >= 0.12 ? 2 : 5);
+          if (nc >= dist[ny * W + nx]) continue;
+          dist[ny * W + nx] = nc; prev[ny * W + nx] = y * W + x; put(nc, nx, ny);
+        }
       }
     }
     let worst = null, routes = 0;

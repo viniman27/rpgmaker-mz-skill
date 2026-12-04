@@ -210,6 +210,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       // ellipse wider than it is deep ("squash"), and no real pool has a compass-drawn rim
       // ("rough": how far its edge wanders; more for a flame).
       sky: l.sky ? 1.22 : 1,
+      pane: Math.max(0, Math.min(1, Number(l.pane) || 0)), paneBox: Array.isArray(l.paneBox) ? l.paneBox : null,
       // "profile": how this kind of fixture spreads its light (see PROFILES)
       profile: (() => { if (l.profile === undefined || l.profile === null) return null; if (!PROFILES.includes(l.profile)) throw new RmmzError(`lights[${i}].profile: one of ${PROFILES.join(", ")}.`); return l.profile; })(),
       squash: Math.max(0.5, Math.min(1, Number(l.squash ?? (l.strip !== undefined && l.strip !== false ? 1 : 0.84)))),
@@ -395,6 +396,18 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         }
       }
     }
+    // a lit window: the glass itself takes the colour of the light inside
+    if (L.pane > 0 && L.paneBox) {
+      const [bx, by, bw, bh] = L.paneBox;
+      const x0p = Math.floor((bx + 0.14) * res), x1p = Math.ceil((bx + bw - 0.14) * res), y0p = Math.floor((by + 0.16) * res), y1p = Math.ceil((by + bh - 0.2) * res);
+      for (let py = Math.max(0, y0p); py < Math.min(H, y1p); py++) for (let px = Math.max(0, x0p); px < Math.min(W, x1p); px++) {
+        const ex = Math.min(px - x0p, x1p - 1 - px) / (res * 0.12), ey = Math.min(py - y0p, y1p - 1 - py) / (res * 0.12);
+        const a = L.pane * 0.62 * smooth(ex) * smooth(ey) * Math.min(1.2, L.intensity) * dayLights;
+        const o = (py * W + px) * 3;
+        for (let c = 0; c < 3; c++) { over[o + c] += (L.color[c] + (255 - L.color[c]) * 0.25) * a; emit[o + c] = Math.max(emit[o + c], 196 * Math.min(1, L.pane * 1.4)); }
+      }
+      hasOver = true;
+    }
     // the halo: what makes a lamp look lit instead of merely less dark
     if (L.glow > 0) {
       hasGlow = true;
@@ -515,6 +528,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const k = w.intensity * frame * bar(u * w.panes[0]) * bar(t * w.panes[1]) * (1 - 0.5 * t);
         const o = (py * W + px) * 3;
         wsum[py * W + px] += k;
+        skyW[py * W + px] += k * 0.6;
         for (let c = 0; c < 3; c++) { acc[o + c] += w.color[c] * k; glow[o + c] += w.color[c] * k * 0.28; top[o + c] = Math.max(top[o + c], w.color[c] * Math.min(1, k)); }
         hasGlow = true;
       }
@@ -849,7 +863,8 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
             // as the thing, thin for a post
             const fx = sx - cx, fy = sy - cy;
             if ((mass[at] || fy > 0.5) && (!thin[at] || (fx > 0.32 && fx < 0.68)) && d <= reach) {
-              const k = (mass[at] ? 0.72 : 0.85) * smooth((1 - d / reach) / (mass[at] ? 0.45 : 0.3)) * groundW[py * W + px];
+              const round = mass[at] || thin[at] ? 1 : smooth((1 - Math.abs(fx - 0.5) * 2) / 0.45); // narrower towards its sides
+              const k = (mass[at] ? 0.72 : 0.85) * smooth((1 - d / reach) / (mass[at] ? 0.45 : 0.3)) * groundW[py * W + px] * round;
               if (k > best) { best = k; bestFar = mass[at] ? Math.max(0.85, d / reach) : d / reach; }
             }
           }
@@ -1029,7 +1044,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         if (sky > 0) { over[i * 3] += 96 * sky; over[i * 3 + 1] += 112 * sky; over[i * 3 + 2] += 255 * sky; }
         hasOver = true;
       }
-      const k = (shade ? 1 - occ * Math.min(1, shade[i]) * (1 - Math.min(1, skyW[i] * 1.5)) : 1) * (wide && grid[tileIndex] === 0 ? 1 - occ * 0.9 * smooth((wide[i] - 0.08) / 0.5) : 1);
+      const k = (shade ? 1 - occ * Math.min(1, shade[i]) * (1 - Math.min(1, skyW[i] * 1.5 + w1[i] * 0.85)) : 1) * (wide && grid[tileIndex] === 0 ? 1 - occ * 0.9 * smooth((wide[i] - 0.08) / 0.5) : 1);
       R *= k; G *= k; B *= k;
       const e = emit[i * 3] / 196;
       if (e > 0) { const w = smooth(e); R += (Math.max(R, 196) - R) * w; G += (Math.max(G, 196) - G) * w; B += (Math.max(B, 196) - B) * w; }

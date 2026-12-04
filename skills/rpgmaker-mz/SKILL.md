@@ -191,7 +191,7 @@ You can build maps, including with a tileset the user hands you, but only by loo
    out.png` turns it into tiles with autotile borders and wall shadows, and renders
    the result. A finished map can be exported as ground and overlay
    pictures to paint over and be shown from them (`rmmz map layers`, "Painted maps" in
-   `references/map-recipes.md`). Light is part of the plan: `"light"` goes on the lamps, signs and windows that emit it (a light with no visible source is refused), the build measures the picture's tone against hand-lit maps and sets the exposure from it, and it bakes
+   `references/map-recipes.md`). Light is part of the plan (read `references/map-light.md` before lighting a map): `"light"` goes on the lamps, signs and windows that emit it (a light with no visible source is refused), the build measures the picture's tone against hand-lit maps and sets the exposure from it, and it bakes
    light and darkness with walls stopping it. Several connected maps (a street and its interiors) go in one world
    plan: `rmmz world build plan.json` builds them and links their doors in pairs.
 3. Open the render, fix what is wrong, build again. Then `rmmz map check <id>` for
@@ -204,8 +204,8 @@ Never report a map as done without having looked at its render. Read
 (ceiling, wall face, floor), how oversized and animated objects work (character-sheet
 events), what makes a scene read as designed rather than filled in, and the quality bar
 with the self-critique every map ends with. `references/map-recipes.md` has the
-constructions for anything beyond one plain room: several rooms, doors, streets and
-buildings, night and light, big solid objects.
+constructions for anything beyond one plain room: several rooms, caves, doors, streets and
+buildings, big solid objects; `references/map-light.md` has lighting.
 
 ## Plugins
 
@@ -282,7 +282,8 @@ report the findings, and delete nothing without asking.
 | `references/event-commands.md` | Exact parameter layout of every event command code and movement command |
 | `references/database.md` | Database fields, traits, effects, scopes, damage formulas, troop events |
 | `references/map-design.md` | Building or redecorating a map: tileset catalogs, blueprints, renders, new tilesets, decoration objects, composition |
-| `references/map-recipes.md` | Multi-room interiors, doors, exteriors, baked and moving light, painted (parallax) maps, weather, collision for big objects, clutter, people as decoration |
+| `references/map-light.md` | Lighting a map: the `light` object, ambients, what gives light in each setting, where lamps go, windows and daylight, rooms by day, glowing ground, states, judging the picture |
+| `references/map-recipes.md` | Multi-room interiors, caves, doors, exteriors, painted (parallax) maps, weather, collision for big objects, clutter, people as decoration |
 | `references/systems.md` | Clock and day/night, scheduled NPCs, timed actions, on-map enemies, limited stock, quest state, battle balance |
 | `references/maps-and-tiles.md` | Tile ids, layers, autotiles, passability flags, regions, creating and resizing maps |
 | `references/plugin-development.md` | Writing or porting a plugin |

@@ -281,7 +281,7 @@ different pictures, or identical. Use those numbers to place tall and wide objec
 `priority`: `below` (floor decals, light pools), `same` (solid things you bump into),
 `above` (things overhead). Solid decoration gets an invisible blocked tile under it;
 `"footprint": [w, h]` extends that to the ground area of a big object, `"blend": "add"`
-and `"opacity"` turn a glow sheet into light (see `map-recipes.md`). `stepAnime: true` cycles the three patterns, which is how
+and `"opacity"` turn a glow sheet into light (see `map-light.md`). `stepAnime: true` cycles the three patterns, which is how
 flicker and glow animations play; leave it off for a static object. Decoration is
 created with direction fix on, so nothing turns it to another row (another object) when
 the player interacts. `through: true` lets the player walk through it.
@@ -378,7 +378,7 @@ first build as finished, and do not hide the weaknesses.
 | `new` | `{ name, tileset, parent, displayName }` to create a map instead |
 | `size` | `[width, height]`: lets `rows` be left out when the plan is given by `rooms` |
 | `ceiling` | Ground tile that fills everything outside the rooms |
-| `light` | `{ ambient, sun, shafts, haze, dapple, zones, ceiling, occlusion, bounce, dark, vignette, variable, player, lights, windows }`; lights and window light are normally declared on their emitter with `"light"` / `"window"` on an `objects` or `decor` entry: baked light and darkness with walls stopping it (`map-recipes.md`); decor entries take `light` too |
+| `light` | `{ ambient, sun, shafts, haze, dapple, zones, ceiling, occlusion, bounce, dark, vignette, variable, player, lights, windows, glowing, doorLight, reflect, grade, exposure }`; lights and window light are normally declared on their emitter with `"light"` / `"window"` on an `objects` or `decor` entry: baked light and darkness with walls stopping it (`map-light.md`); decor entries take `light` too |
 | `rooms` | `[{ name, x, y, w, h, wall, wallHeight, floor, overlay, region }]`: wall face and floor rectangles (`map-recipes.md`) |
 | `doors` | `[{ type: "bottom"\|"side"\|"back", x, y, width\|height, floor, mat, sheet, ... }]`: carved openings (`map-recipes.md`) |
 | `flags` | `{ block: [...], star: [...], pass: [...], counter: [...] }` by tile name, id or `"34-39"`: passability applied before building |
