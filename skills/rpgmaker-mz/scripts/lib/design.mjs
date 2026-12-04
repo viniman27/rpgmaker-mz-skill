@@ -446,7 +446,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
         carriers.push({ name: `${typeof o.tile === "string" ? o.tile : "object"}_light_${o.x}_${o.y}`, x: ix, y: iy, carrier: true, through: true, priority: "below", kind: String(o.tile),
           light: { ...l, strip: wide, dx: (l.dx || 0) + off[0], dy: (l.dy || 0) + off[1], halo: l.lift !== undefined ? undefined : (l.halo ? [l.halo[0] + off[0], l.halo[1] + off[1]] : off) } });
       } else {
-        const pane = l.pane ?? (/win|glass|pane/i.test(String(o.tile)) ? 0.6 : 0);
+        const pane = l.pane ?? (/win|glass|pane/i.test(String(o.tile)) && artLuminance(project, tileset, t) < 105 ? 0.5 : 0);
         decorLights.push({ ...emitterLight({ ...l, strip: wide }, o.x + t.w / 2, o.y + t.h / 2), kind: String(o.tile), pane: pane === true ? 0.6 : Number(pane) || 0, paneBox: [o.x, o.y, t.w, t.h] });
       }
     }
@@ -894,7 +894,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
     }
   }
   // ---- baked light ---------------------------------------------------------
-  map.note = String(map.note || "").replace(/\s*<(lightmap(-var|-glow|-shimmer)?|light-player(-switch)?|light-vignette)(:[^>]*)?>/g, "");
+  map.note = String(map.note || "").replace(/\s*<(lightmap(-var|-glow|-shimmer|-upper)?|light-player(-switch)?|light-vignette)(:[^>]*)?>/g, "");
   let lightInfo = null;
   if (bp.light || decorLights.length || decorWindows.length) {
     const spec = bp.light || {};
@@ -951,7 +951,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
         if (type === "bottom") lights.push({ x: door.x + (door.width || 1) / 2, y: door.y - 0.08, exact: true, radius: (dl.length ?? 4) + 1, color: dl.color ?? [238, 242, 255], intensity: dl.intensity ?? 0.8, cone: { angle: 270, spread: dl.spread ?? 170 }, source: false, sky: true, rough: 0.05, squash: 1 });
       }
     }
-    for (const key of Object.keys(spec)) if (!["ambient", "lights", "windows", "sun", "shafts", "haze", "dapple", "occlusion", "bounce", "ceiling", "zones", "dark", "exposure", "grade", "doorLight", "mass", "reflect", "albedo", "depth", "glowing", "vignette", "shimmer", "variable", "player"].includes(key)) throw new RmmzError(`light: unknown key "${key}". Known: ambient, lights, windows, sun, shafts, haze, dapple, zones, ceiling, occlusion, bounce, dark, exposure, vignette, shimmer, variable, player.`);
+    for (const key of Object.keys(spec)) if (!["ambient", "lights", "windows", "sun", "shafts", "haze", "dapple", "occlusion", "bounce", "ceiling", "zones", "dark", "exposure", "grade", "doorLight", "mass", "reflect", "albedo", "depth", "glowing", "layered", "vignette", "shimmer", "variable", "player"].includes(key)) throw new RmmzError(`light: unknown key "${key}". Known: ambient, lights, windows, sun, shafts, haze, dapple, zones, ceiling, occlusion, bounce, dark, exposure, vignette, shimmer, variable, player.`);
     // a room can have its own ambient level: "ambient" on the room
     const zones = [...(spec.zones || []), ...(bp.rooms || []).filter(r => r.ambient !== undefined).map(r => ({ x: r.x, y: r.y, w: r.w, h: r.h, ambient: r.ambient, name: r.name }))];
     // what stands on the ground besides walls: it throws a shadow in the sun (solid) and
@@ -1042,7 +1042,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
       const kinds = new Map();
       for (const l of decorLights) if (l.kind) kinds.set(l.kind, (kinds.get(l.kind) || 0) + 1);
       const top = [...kinds.entries()].sort((a, b) => b[1] - a[1])[0];
-      if (top && decorLights.length >= 8 && top[1] / decorLights.length > 0.6 && Math.max(...(baked.ambient)) < 215) warnings.push(`light: ${top[1]} of the ${decorLights.length} lights are the same thing ("${top[0]}"). A place lit by one kind of lamp looks built by a machine: let windows, doorways, signs, fires, screens, shop fronts or whatever this setting has carry part of the light, and keep the repeated lamp for the route. (references/map-recipes.md, "What gives light".)`);
+      if (top && decorLights.length >= 8 && top[1] / decorLights.length > 0.6 && Math.max(...(baked.ambient)) < 215) warnings.push(`light: ${top[1]} of the ${decorLights.length} lights are the same thing ("${top[0]}"). A place lit by one kind of lamp looks built by a machine: let windows, doorways, signs, fires, screens, shop fronts or whatever this setting has carry part of the light, and keep the repeated lamp for the route. (references/map-light.md, "What gives light".)`);
     }
     if (spec.sun && baked.sunCast === 0) warnings.push("light.sun: nothing on this map throws a shadow (no building, wall, tree or rock that blocks the way), so the sun has no visible direction here.");
     const name = `light_map${String(mapId).padStart(3, "0")}`;
@@ -1054,6 +1054,11 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
       if (variable < 1) throw new RmmzError(`light.variable: there is no variable named ${JSON.stringify(spec.variable)}.`);
     }
     map.note = (map.note ? map.note + " " : "") + `<lightmap:${name}>` + (variable ? ` <lightmap-var:${variable}>` : "");
+    // layered: the light lies under what is drawn above the player, which takes the ambient alone
+    if (spec.layered !== false && baked.upper) {
+      project.pendingImages.set(`img/parallaxes/${name}_upper.png`, baked.upper);
+      map.note += ` <lightmap-upper:${name}_upper,#${baked.ambient.map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, "0")).join("")}>`;
+    }
     if (baked.glow) {
       project.pendingImages.set(`img/parallaxes/${name}_glow.png`, baked.glow);
     }
@@ -1675,6 +1680,29 @@ function lightReview(map, baked, tileset, { entry = null, dark = null, exits: de
  * only the pool (a shop window lights the pavement in front of it). "lift" is for a lamp
  * on a pole: the pool is at its foot and the halo that many tiles above the pool.
  */
+/** Mean luminance (0-255) of an object tile's art, over its opaque pixels. */
+const artLumCache = new Map();
+function artLuminance(project, tileset, t) {
+  if (!tileset) return 255;
+  const key = `${tileset.id}:${t.id}:${t.w}x${t.h}`;
+  if (artLumCache.has(key)) return artLumCache.get(key);
+  let value = 255;
+  try {
+    const art = new TilesetArt(project, tileset), ts = art.size, cell = new Image(ts * t.w, ts * t.h);
+    for (let j = 0; j < t.h; j++) for (let i = 0; i < t.w; i++) art.draw(cell, t.id + i + j * 8, i * ts, j * ts);
+    let sum = 0, n = 0;
+    // the middle of the tile: the glass, not the frame
+    for (let y = Math.floor(cell.height * 0.3); y < cell.height * 0.7; y++) for (let x = Math.floor(cell.width * 0.3); x < cell.width * 0.7; x++) {
+      const o = (y * cell.width + x) * 4;
+      if (cell.data[o + 3] < 128) continue;
+      sum += 0.2126 * cell.data[o] + 0.7152 * cell.data[o + 1] + 0.0722 * cell.data[o + 2]; n++;
+    }
+    if (n) value = sum / n;
+  } catch { /* art that cannot be read is treated as bright */ }
+  artLumCache.set(key, value);
+  return value;
+}
+
 function emitterLight(l, ex, ey) {
   if (l.aim !== undefined && l.cone === undefined) {
     const angle = { right: 0, down: 90, left: 180, up: 270 }[l.aim] ?? Number(l.aim);

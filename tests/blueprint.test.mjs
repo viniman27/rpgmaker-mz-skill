@@ -536,7 +536,7 @@ test("moving lights: flicker on a decoration and a light the player carries", ()
     const cli = rmmz(root, "map", "build", path.join(root, "lit.json"));
     assert.equal(cli.status, 0, cli.stderr + cli.stdout);
     const map = new Project(root).map(3);
-    assert.match(map.note, /<lightmap:light_map003> <lightmap-glow:light_map003_glow> <light-player:2\.5,#d6e4ff> <light-player-switch:2>/);
+    assert.match(map.note, /<lightmap:light_map003> <lightmap-upper:light_map003_upper,#[0-9a-f]{6}> <lightmap-glow:light_map003_glow> <light-player:2\.5,#d6e4ff> <light-player-switch:2>/);
     assert.match(map.events.find(e => e && e.name === "brazier").note, /<light:2\.2,#ff7c26,flicker,0\.35>/);
     bp.light.player = { radius: 0 };
     fs.writeFileSync(path.join(root, "lit.json"), JSON.stringify(bp));
@@ -595,7 +595,7 @@ test("baked light: glow picture, window light, shafts, haze, canopy shadow, wall
     const cli = rmmz(root, "map", "build", path.join(root, "lit.json"), "--render", path.join(root, "lit.png"));
     assert.equal(cli.status, 0, cli.stderr + cli.stdout);
     const map = new Project(root).map(3);
-    assert.match(map.note, /<lightmap:light_map003> <lightmap-glow:light_map003_glow> <lightmap-shimmer> <light-vignette:0.3>/);
+    assert.match(map.note, /<lightmap:light_map003> <lightmap-upper:light_map003_upper,#[0-9a-f]{6}> <lightmap-glow:light_map003_glow> <lightmap-shimmer> <light-vignette:0.3>/);
     assert.deepEqual(pngSize(path.join(root, "img/parallaxes/light_map003_glow.png")), { width: 20 * 24, height: 15 * 24 });
 
     const at = (im, r, x, y) => im.data[(Math.floor(y * r) * im.width + Math.floor(x * r)) * 4];

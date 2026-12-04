@@ -379,8 +379,15 @@ with `"intensity": 1.8` that is seen from far.
   ellipse wider than it is deep (`"squash"`, default 0.84; 1 for a circle), with a rim
   that wanders a little (`"rough"`, default 0.11, 0.2 for a flame; 0 for a ruled edge,
   which suits only a spotlight on a stage). On a wall face the light is not squashed.
-  What stands above the ground (a tree crown, a roof edge, the head of a pylon) takes
-  under half of a pool that reaches it: the lamp is below it.
+  What stands above the ground (a tree crown, a roof edge, the head of a pylon) is not lit
+  by a pool that lies under it: in the game the light is drawn **under** the upper tiles,
+  which take a picture of their own: the shade of the place with the pools taken out, and
+  each emitter's own light kept, so the head of a lamp post stays lit (a third picture,
+  `light_mapNNN_upper.png`, and `<lightmap-upper:...>` in the map note). A lantern lights
+  the grass and not the crown over it, and the static render shows the same. A window
+  that carries a `"light"` and whose glass is drawn dark gets its panes lit (`"pane": 0.5`;
+  0 for none, up to 1). `"layered": false` in `light` goes back to one picture over everything, with
+  those cells taking under half of the pool instead.
 - **Each kind of fixture spreads its light its own way** (`"profile"`). The build picks
   one from what the light is called, and the plan can say it:
 

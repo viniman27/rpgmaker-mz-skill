@@ -619,6 +619,16 @@ export function renderMap(project, mapId, opts = {}) {
     }
   }
 
+  function drawLight() {
+    const tag = /<lightmap:\s*([^>]+?)\s*>/i.exec(map.note || "");
+    if (!tag) return;
+    const rel = `img/parallaxes/${tag[1]}.png`;
+    const pending = project.pendingImages && project.pendingImages.get(rel);
+    const file = project.path("img", "parallaxes", tag[1] + ".png");
+    const light = pending || (fs.existsSync(file) ? readPng(file) : null);
+    if (light) applyLight(img, light, { margin, width: map.width * size, height: map.height * size });
+    else notes.push(`The map's note names a light picture (${rel}) that does not exist.`);
+  }
   const eventMarks = [];
   let glows = 0;
   if (opts.events !== false) {
@@ -671,18 +681,23 @@ export function renderMap(project, mapId, opts = {}) {
       eventMarks.push({ ev, cx, cy, drawn });
     }
   }
-  for (const [id, x, y] of stars) art.draw(img, id, margin + x * size, margin + y * size);
+  // <lightmap-upper:#rrggbb>: the light lies under the upper tiles, which take that one colour
+  const upperTag = opts.light !== false && /<lightmap:/i.test(map.note || "") ? /<lightmap-upper:\s*([^,>]+?)\s*(?:,[^>]*)?>/i.exec(map.note || "") : null;
+  const upperPic = upperTag ? (project.pendingImages && project.pendingImages.get(`img/parallaxes/${upperTag[1]}.png`)) || (fs.existsSync(project.path("img", "parallaxes", upperTag[1] + ".png")) ? readPng(project.path("img", "parallaxes", upperTag[1] + ".png")) : null) : null;
+  if (upperPic) {
+    drawLight();
+    // the upper tiles on a sheet of their own, multiplied by their own picture, then laid over the lit ground
+    const sheet = new Image(map.width * size, map.height * size);
+    for (const [id, x, y] of stars) art.draw(sheet, id, x * size, y * size);
+    applyLight(sheet, upperPic, { margin: 0, width: map.width * size, height: map.height * size });
+    img.blit(sheet, 0, 0, sheet.width, sheet.height, margin, margin);
+  } else for (const [id, x, y] of stars) art.draw(img, id, margin + x * size, margin + y * size);
   if (painted.overlay) img.blit(painted.overlay, 0, 0, Math.min(painted.overlay.width, map.width * size), Math.min(painted.overlay.height, map.height * size), margin, margin);
 
   // baked light (the helper plugin multiplies the same picture over the map in game)
   const lightTag = /<lightmap:\s*([^>]+?)\s*>/i.exec(map.note || "");
   if (lightTag && opts.light !== false) {
-    const rel = `img/parallaxes/${lightTag[1]}.png`;
-    const pending = project.pendingImages && project.pendingImages.get(rel);
-    const file = project.path("img", "parallaxes", lightTag[1] + ".png");
-    const light = pending || (fs.existsSync(file) ? readPng(file) : null);
-    if (light) applyLight(img, light, { margin, width: map.width * size, height: map.height * size });
-    else notes.push(`The map's note names a light picture (${rel}) that does not exist.`);
+    if (!upperPic) drawLight();
     const glowTag = /<lightmap-glow:\s*([^>]+?)\s*>/i.exec(map.note || "");
     if (glowTag) {
       const grel = `img/parallaxes/${glowTag[1]}.png`;

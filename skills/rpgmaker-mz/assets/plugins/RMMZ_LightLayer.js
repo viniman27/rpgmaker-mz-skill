@@ -25,6 +25,12 @@
  *                               top instead of multiplied: halos around
  *                               lamps, shafts of light, haze. It follows the
  *                               same variable.
+ *   <lightmap-upper:name,#8090b0>  optional: the light lies UNDER what is drawn
+ *                               above the player (tree crowns, roof edges, the heads
+ *                               of posts). Those take the picture named here instead
+ *                               (the place's shade without its pools), so a lamp on
+ *                               the ground does not light the crown over it. The
+ *                               colour is for events drawn above the player.
  *   <lightmap-shimmer>          optional: the glow picture breathes slowly
  *   <light-vignette:0.35>       optional: darkens the edges of the screen
  *                               (0 to 1)
@@ -205,7 +211,56 @@
             layer.addChild(layer._playerGlow);
         }
         this._rmmzLight = layer;
-        this._baseSprite.addChild(layer);
+        // <lightmap-upper:#rrggbb>: the light goes into the tilemap, between the characters
+        // and the upper tiles, and the upper tiles are tinted with the ambient colour alone.
+        const upper = /^([^,]+),\s*#?([0-9a-f]{6})$/i.exec(String(meta()["lightmap-upper"] || "").trim());
+        if (upper && this._tilemap && this._tilemap._upperLayer) {
+          const n = parseInt(upper[2], 16);
+          layer._upperColor = [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255];
+          layer.z = 3.5; // characters on the ground are 3, the upper tiles 4
+          this._tilemap.addChild(layer);
+          // The upper tiles are drawn off screen and multiplied there by their own picture,
+          // read at each pixel's place on the map: it darkens only where a tile is.
+          const wrap = new PIXI.Container();
+          wrap.z = 4;
+          const shade = new PIXI.Filter([
+              "attribute vec2 aVertexPosition;",
+              "uniform mat3 projectionMatrix;",
+              "uniform vec4 inputSize;",
+              "uniform vec4 outputFrame;",
+              "varying vec2 vTextureCoord;",
+              "varying vec2 vScreen;",
+              "void main(void) {",
+              "    vec2 position = aVertexPosition * max(outputFrame.zw, vec2(0.0)) + outputFrame.xy;",
+              "    gl_Position = vec4((projectionMatrix * vec3(position, 1.0)).xy, 0.0, 1.0);",
+              "    vTextureCoord = aVertexPosition * (outputFrame.zw * inputSize.zw);",
+              "    vScreen = position;",
+              "}"
+          ].join("\n"), [
+              "precision mediump float;",
+              "varying vec2 vTextureCoord;",
+              "varying vec2 vScreen;",
+              "uniform sampler2D uSampler;",
+              "uniform sampler2D uShade;",
+              "uniform vec2 uOrigin;",
+              "uniform vec2 uMapSize;",
+              "uniform float uLevel;",
+              "void main(void) {",
+              "    vec4 c = texture2D(uSampler, vTextureCoord);",
+              "    vec2 uv = (vScreen - uOrigin) / uMapSize;",
+              "    vec3 s = texture2D(uShade, clamp(uv, 0.0, 1.0)).rgb;",
+              "    gl_FragColor = vec4(c.rgb * mix(vec3(1.0), s, uLevel), c.a);",
+              "}"
+          ].join("\n"), { uShade: PIXI.Texture.WHITE, uOrigin: [0, 0], uMapSize: [1, 1], uLevel: 0 });
+          wrap.filters = [shade];
+          wrap.filterArea = new PIXI.Rectangle(0, 0, Graphics.width, Graphics.height);
+          this._tilemap.addChild(wrap);
+          wrap.addChild(this._tilemap._upperLayer);
+          layer._upperShade = shade;
+          layer._upperBitmap = ImageManager.loadParallax(upper[1].trim());
+        } else {
+          this._baseSprite.addChild(layer);
+        }
 
         const glowName = String(meta()["lightmap-glow"] || "").trim();
         if (glowName) {
@@ -258,6 +313,27 @@
             if (layer._level !== target) {
                 layer._level += (target - layer._level).clamp(-4, 4);
                 layer._filter.alpha = layer._level / 255;
+            }
+        }
+        if (layer._upperShade) {
+            // as strong as the light itself (a day and night variable fades both together)
+            const k = layer.visible ? layer._level / 255 : 0;
+            const shade = layer._upperShade, sb = layer._upperBitmap;
+            const ready = !!(sb && sb.isReady() && sb.width > 0);
+            if (ready && !layer._upperTexture) {
+                layer._upperTexture = new PIXI.Texture(sb.baseTexture);
+                shade.uniforms.uShade = layer._upperTexture;
+            }
+            shade.uniforms.uOrigin = [baked.x, baked.y];
+            shade.uniforms.uMapSize = [$gameMap.width() * tw, $gameMap.height() * th];
+            shade.uniforms.uLevel = ready ? k : 0;
+            const c = layer._upperColor.map(v => 1 - (1 - v) * k);
+            // what stands above the player without being a tile (a bird, smoke, a banner) takes the same colour
+            const hex = (Math.round(c[0] * 255) << 16) | (Math.round(c[1] * 255) << 8) | Math.round(c[2] * 255);
+            for (const sprite of this._characterSprites || []) {
+                if (sprite.z !== 5) continue;
+                const ev = sprite._character && sprite._character.event ? sprite._character.event() : null;
+                sprite.tint = ev && ev.meta && ev.meta.light ? 0xffffff : hex;
             }
         }
         const picture = layer._glowPicture;

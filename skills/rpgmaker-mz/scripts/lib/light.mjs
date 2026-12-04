@@ -399,12 +399,12 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     // a lit window: the glass itself takes the colour of the light inside
     if (L.pane > 0 && L.paneBox) {
       const [bx, by, bw, bh] = L.paneBox;
-      const x0p = Math.floor((bx + 0.14) * res), x1p = Math.ceil((bx + bw - 0.14) * res), y0p = Math.floor((by + 0.16) * res), y1p = Math.ceil((by + bh - 0.2) * res);
+      const x0p = Math.floor((bx + 0.24) * res), x1p = Math.ceil((bx + bw - 0.24) * res), y0p = Math.floor((by + 0.28) * res), y1p = Math.ceil((by + bh - 0.26) * res);
       for (let py = Math.max(0, y0p); py < Math.min(H, y1p); py++) for (let px = Math.max(0, x0p); px < Math.min(W, x1p); px++) {
-        const ex = Math.min(px - x0p, x1p - 1 - px) / (res * 0.12), ey = Math.min(py - y0p, y1p - 1 - py) / (res * 0.12);
+        const ex = (Math.min(px - x0p, x1p - 1 - px) + 1) / (res * 0.2), ey = (Math.min(py - y0p, y1p - 1 - py) + 1) / (res * 0.2);
         const a = L.pane * 0.62 * smooth(ex) * smooth(ey) * Math.min(1.2, L.intensity) * dayLights;
         const o = (py * W + px) * 3;
-        for (let c = 0; c < 3; c++) { over[o + c] += (L.color[c] + (255 - L.color[c]) * 0.25) * a; emit[o + c] = Math.max(emit[o + c], 196 * Math.min(1, L.pane * 1.4)); }
+        for (let c = 0; c < 3; c++) { over[o + c] += (L.color[c] + (255 - L.color[c]) * 0.25) * a; emit[o + c] = Math.max(emit[o + c], 196 * Math.min(1, L.pane * 1.4) * smooth(ex) * smooth(ey)); }
       }
       hasOver = true;
     }
@@ -885,7 +885,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
   // A pool lies on the ground. A tree crown, a roof edge, the top of a pylon are drawn over
   // that ground but stand above the lamp: they take a share of its light, not all of it.
   let aboveB = null;
-  if (above) {
+  if (above && spec.layered === false) { // (layered, the game itself keeps the pool off what stands above it)
     const m = new Float32Array(W * H);
     let any = false;
     for (let ty = 0; ty < map.height; ty++) for (let tx = 0; tx < map.width; tx++) if (above(tx, ty)) { any = true; for (let j = 0; j < res; j++) m.fill(1, (ty * res + j) * W + tx * res, (ty * res + j) * W + (tx + 1) * res); }
@@ -939,6 +939,26 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         // no brighter than two thirds of the map's typical floor
         massLevel[t] = Math.max(0.28, Math.min(ceilingLevel, (0.66 * near) / albLum[t]));
       }
+    }
+  }
+  // what is drawn above the player gets its own picture: the ambient and the shade of the
+  // place, with none of the pools that lie on the ground under it
+  const upperImg = spec.layered === false ? null : new Image(W, H);
+  let ownLight = null;
+  if (upperImg) {
+    ownLight = new Float32Array(W * H);
+    const stamp = (cx, cy, r) => {
+      const x0 = Math.max(0, Math.floor((cx - r) * res)), x1 = Math.min(W - 1, Math.ceil((cx + r) * res)), y0 = Math.max(0, Math.floor((cy - r) * res)), y1 = Math.min(H - 1, Math.ceil((cy + r) * res));
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        const v = smooth((1 - Math.hypot((x + 0.5) / res - cx, (y + 0.5) / res - cy) / r) / 0.45);
+        if (v > ownLight[y * W + x]) ownLight[y * W + x] = v;
+      }
+    };
+    for (const L of lights) {
+      const hx = L.hx ?? L.x, hy = L.hy ?? L.y - L.lift;
+      if (L.seg) { const n = Math.max(1, Math.ceil(Math.hypot(L.seg[0], L.seg[1]) * 2)); for (let j = -n; j <= n; j++) stamp(hx + (L.seg[0] * j) / n, hy + (L.seg[1] * j) / n, 1.3); }
+      else stamp(hx, hy, 1.6);
+      if (L.paneBox) stamp(L.paneBox[0] + L.paneBox[2] / 2, L.paneBox[1] + L.paneBox[3] / 2, 1.2 + Math.max(L.paneBox[2], L.paneBox[3]) / 2);
     }
   }
   const img = new Image(W, H);
@@ -1003,6 +1023,8 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       // in daylight a lamp may only add: it must not grey a bright room
       const floor = lum(amb) >= 0.62 ? 1 : 0;
       let R = Math.max(amb[0] * base * dim * floor, amb[0] * base * dim * (1 - cov) + Math.min(255, r * even) * cov), G = Math.max(amb[1] * base * dim * floor, amb[1] * base * dim * (1 - cov) + Math.min(255, g * even) * cov), B = Math.max(amb[2] * base * dim * floor, amb[2] * base * dim * (1 - cov) + Math.min(255, b * even) * cov);
+      // (for what stands above the ground: how much of this spot's level is the pool lying on it)
+      const pool0 = [Math.min(1, (amb[0] * base * dim) / Math.max(1, R)), Math.min(1, (amb[1] * base * dim) / Math.max(1, G)), Math.min(1, (amb[2] * base * dim) / Math.max(1, B))];
       if (cov && grid[tileIndex] !== 2) {
         // the light's own colour, added: over a cool ambient a warm lamp is amber, not the
         // khaki that multiplying alone gives
@@ -1052,6 +1074,8 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       // (only where a value falls between two levels: flat areas keep their exact value)
       const q = v => Math.max(0, Math.min(255, Math.abs(v - Math.round(v)) > 0.02 ? v + dth : v));
       img.data[i * 4] = q(R); img.data[i * 4 + 1] = q(G); img.data[i * 4 + 2] = q(B); img.data[i * 4 + 3] = 255;
+      // the same picture with the pools taken out: shade, shadows and the lit emitters themselves stay
+      if (upperImg) { const own = ownLight[i]; upperImg.data[i * 4] = q(R * (pool0[0] + (1 - pool0[0]) * own)); upperImg.data[i * 4 + 1] = q(G * (pool0[1] + (1 - pool0[1]) * own)); upperImg.data[i * 4 + 2] = q(B * (pool0[2] + (1 - pool0[2]) * own)); upperImg.data[i * 4 + 3] = 255; }
       const t = Math.floor(py / res) * map.width + Math.floor(px / res);
       tileLight[t] += cov / (res * res);
     }
@@ -1072,7 +1096,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     }
   }
   const open = grid.reduce((n, v) => n + (v !== 2 ? 1 : 0), 0) * res * res;
-  return { image: img, glow: glowImage, lights: lights.length + windows.length, shafts: beamCount, sunCast: cast ? sunCast : null, live, tileLight, grid, ambientLevel: lum(ambient), colors: lights.map(l => l.color),
+  return { image: img, upper: upperImg, glow: glowImage, lights: lights.length + windows.length, shafts: beamCount, sunCast: cast ? sunCast : null, live, tileLight, grid, ambientLevel: lum(ambient), colors: lights.map(l => l.color),
     zoneOf, zones: zones.map(z => ({ name: z.name, level: lum(z.ambient), ambient: z.ambient })), sources: lights.map(l => ({ x: l.x, y: l.y, hx: l.hx ?? l.x, hy: l.hy ?? l.y - l.lift, radius: l.radius, color: l.color, strip: l.seg ? [l.seg[0] * 2, l.seg[1] * 2] : null })),
     // the level of the darkest floor a player can stand on: what "how dark is this map" means when rooms differ
     floorLevel: (() => { let m = 2; for (let t = 0; t < grid.length; t++) if (grid[t] === 0) m = Math.min(m, zoneOf[t] >= 0 ? lum(zones[zoneOf[t]].ambient) : lum(ambient)); return m > 1 ? lum(ambient) : m; })(), ambient, litShare: open ? lit / open : 0, resolution: res };
