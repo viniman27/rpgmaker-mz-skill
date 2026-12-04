@@ -161,13 +161,19 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
   const expo = spec.exposure && typeof spec.exposure === "object" ? spec.exposure : {};
   const gainA = Math.max(0.5, Math.min(3, Number(expo.ambient) || 1)), gainG = Math.max(0.5, Math.min(2.5, Number(expo.glow) || 1));
   const exposed = c => { if (gainA === 1) return c; const v = c.map(n => n * gainA), m = Math.max(...v); return m > 244 ? v.map(n => (n * 244) / m) : v; };
-  const ambient = exposed(color(spec.ambient ?? "night", "ambient", AMBIENT));
+  // On a dark map the multiplied picture is kept closer to neutral and the hue goes into the
+  // veil (grade): a blue multiplied over grey stone turns it violet and kills what colour
+  // the art has, while a veil tints everything alike and leaves the art's colours standing.
+  const ambientHue = exposed(color(spec.ambient ?? "night", "ambient", AMBIENT));
+  const gradeOn = spec.grade !== false && lum(ambientHue) < 0.62;
+  const neutral = c => { if (!gradeOn) return c; const g = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; return c.map(v => v + (g - v) * 0.45); };
+  const ambient = neutral(ambientHue);
   const grid = lightGrid(map, block);
   const cell = (x, y) => (x < 0 || y < 0 || x >= map.width || y >= map.height ? 2 : grid[y * map.width + x]);
   // zones: rectangles of tiles with their own ambient (a storeroom darker than the hall)
   const zones = (spec.zones || []).map((z, i) => {
     if (![z.x, z.y, z.w, z.h].every(Number.isFinite)) throw new RmmzError(`zones[${i}]: needs x, y, w, h in tiles and an "ambient".`);
-    return { x: z.x, y: z.y, w: z.w, h: z.h, name: z.name || null, ambient: exposed(color(z.ambient ?? "dim", `zones[${i}].ambient`, AMBIENT)) };
+    return { x: z.x, y: z.y, w: z.w, h: z.h, name: z.name || null, ambient: neutral(exposed(color(z.ambient ?? "dim", `zones[${i}].ambient`, AMBIENT))) };
   });
   // (their borders are blurred below, so a darker part of a cave has no ruled edge)
   const zoneOf = new Int8Array(map.width * map.height).fill(-1);
@@ -193,7 +199,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       // "source": false is a light whose emitter is out of sight: a pool with no halo.
       glow: l.source === false ? 0 : Math.max(0, Math.min(1, l.glow ?? 0.4)), lift: Math.max(0, Number(l.lift) || 0), cone,
       // where the emitter itself is drawn, when the pool was moved away from it
-      hx: Number.isFinite(l.hx) ? l.hx : null, hy: Number.isFinite(l.hy) ? l.hy : null, pointHalo: !!l.pointHalo,
+      hx: Number.isFinite(l.hx) ? l.hx : null, hy: Number.isFinite(l.hy) ? l.hy : null, pointHalo: !!l.pointHalo, live: !!l.live, liveGain: Number(l.liveGain) || 1,
       // "strip": the light is a line, not a point (half of its vector, from the middle)
       seg: (() => {
         if (l.strip === undefined || l.strip === false) return null;
@@ -212,10 +218,9 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
   const dayLights = lum(ambient) >= 0.62 ? 0.12 : 1; // in daylight a lamp that is on barely shows
   const veil = new Float32Array(W * H * 3); // haze and the colour of the night: added, but not part of what "exposure" brightens
   let hasVeil = false;
-  for (const L of lights) {
-    // no two lamps are quite alike
-    if (!L.seg && !L.cone) { L.radius *= 0.9 + 0.22 * hash2(Math.round(L.x * 7), Math.round(L.y * 7), 5); L.intensity *= 0.86 + 0.28 * hash2(Math.round(L.y * 5), Math.round(L.x * 5), 9); }
-    const line = !!L.seg && !L.pointHalo; // a strip proper (a wall fixture's light also runs down its wall, but its halo is a point)
+  // Where one light reaches and how strongly: write(px, py, k, wm) for every lit pixel
+  // (k = strength there, wm = how far its colour goes towards white near the source).
+  const castPool = (L, write) => {
     // a source placed inside a wall (a wall lamp, a neon sign) shines from the face outwards
     const sgx = L.seg ? Math.abs(L.seg[0]) : 0, sgy = L.seg ? Math.abs(L.seg[1]) : 0, sg2 = sgx * sgx + sgy * sgy;
     const x0 = Math.max(0, Math.floor((L.x - L.radius - sgx) * res)), x1 = Math.min(W - 1, Math.ceil((L.x + L.radius + sgx) * res));
@@ -282,20 +287,28 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const k = f * f * (0.4 + 0.6 * near) * L.intensity * shape * (seen / tried);
         // close to the source a coloured light is paler; its colour shows in the falloff
         const wm = 0.22 * (1 - smooth(d / (L.radius * 0.4)));
-        const o = (py * W + px) * 3;
-        if (line) {
-          if (k > stripK[py * W + px]) { stripK[py * W + px] = k; for (let c = 0; c < 3; c++) stripC[o + c] = L.color[c] + (255 - L.color[c]) * wm; }
-          continue;
-        }
-        wsum[py * W + px] += k;
-        const kk = Math.min(1, k);
-        for (let c = 0; c < 3; c++) {
-          const v = L.color[c] + (255 - L.color[c]) * wm;
-          acc[o + c] += v * k;
-          if (v * kk > top[o + c]) top[o + c] = v * kk;
-        }
+        write(px, py, k, wm);
       }
     }
+  };
+  for (const L of lights) {
+    // no two lamps are quite alike
+    if (!L.seg || L.pointHalo) { const jr = hash2(Math.round(L.x * 7), Math.round(L.y * 7), 5), ji = hash2(Math.round(L.y * 5), Math.round(L.x * 5), 9); if (!L.cone && !L.seg) L.radius *= 0.85 + 0.3 * jr; L.intensity *= 0.8 + 0.4 * ji; }
+    const line = !!L.seg && !L.pointHalo; // a strip proper (a wall fixture's light also runs down its wall, but its halo is a point)
+    castPool(L, (px, py, k, wm) => {
+      const o = (py * W + px) * 3;
+      if (line) {
+        if (k > stripK[py * W + px]) { stripK[py * W + px] = k; for (let c = 0; c < 3; c++) stripC[o + c] = L.color[c] + (255 - L.color[c]) * wm; }
+        return;
+      }
+      wsum[py * W + px] += k;
+      const kk = Math.min(1, k);
+      for (let c = 0; c < 3; c++) {
+        const v = L.color[c] + (255 - L.color[c]) * wm;
+        acc[o + c] += v * k;
+        if (v * kk > top[o + c]) top[o + c] = v * kk;
+      }
+    });
     // the halo: what makes a lamp look lit instead of merely less dark
     if (L.glow > 0) {
       hasGlow = true;
@@ -335,6 +348,27 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       }
     }
   }
+  // A light that flickers, pulses or blinks is partly live. The live part is this light's
+  // own pool as a small picture: the game adds it over the baked light and moves its
+  // strength, so what trembles or goes on and off is stopped by the same walls.
+  const live = [];
+  lights.forEach((L, index) => {
+    if (!L.live) return;
+    const full = { ...L, intensity: L.intensity * L.liveGain };
+    const sgx = L.seg ? Math.abs(L.seg[0]) : 0, sgy = L.seg ? Math.abs(L.seg[1]) : 0;
+    const x0 = Math.max(0, Math.floor((L.x - L.radius - sgx) * res)), x1 = Math.min(W - 1, Math.ceil((L.x + L.radius + sgx) * res));
+    const y0 = Math.max(0, Math.floor((L.y - L.radius - sgy) * res)), y1 = Math.min(H - 1, Math.ceil((L.y + L.radius + sgy) * res));
+    const w = x1 - x0 + 1, h = y1 - y0 + 1;
+    if (w < 2 || h < 2) return;
+    const im = new Image(w, h);
+    for (let i = 3; i < im.data.length; i += 4) im.data[i] = 255;
+    castPool(full, (px, py, k, wm) => {
+      const o = ((py - y0) * w + (px - x0)) * 4;
+      const cov = (1 - Math.exp(-1.35 * k)) * LIT_LEVEL;
+      for (let c = 0; c < 3; c++) im.data[o + c] = Math.min(255, (L.color[c] + (255 - L.color[c]) * (wm + 0.2)) * cov);
+    });
+    live.push({ index, image: im, x: x0 / res, y: y0 / res, w: w / res, h: h / res });
+  });
   for (let i = 0; i < W * H; i++) {
     const k = stripK[i];
     if (k > 0) {
@@ -440,7 +474,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       const n = new Float32Array(W * H);
       for (let ty = 0; ty < map.height; ty++) for (let tx = 0; tx < map.width; tx++) {
         const f = far[ty * map.width + tx];
-        const v = f < 0 ? 0.3 : 1 - 0.7 * smooth((f - 1) / 4);
+        const v = f < 0 ? 0 : 1 - smooth((f - 0.5) / 2.4);
         for (let j = 0; j < res; j++) n.fill(v, (ty * res + j) * W + tx * res, (ty * res + j) * W + (tx + 1) * res);
       }
       dNear = blur(n, W, H, 1, Math.max(1, Math.round(res * 0.7)), 2);
@@ -547,16 +581,18 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
   // The dark has a colour. Multiplying by a blue leaves black black and green grass green;
   // a thin veil of the ambient's own hue over everything is what makes a night read as
   // blue, a cave as teal, a deck as violet, and keeps the deepest shadows off pure black.
-  const grade = spec.grade === false ? 0 : Math.max(0, Math.min(0.2, Number(spec.grade ?? (lum(ambient) < 0.62 ? 0.035 : 0))));
+  const grade = spec.grade === false ? 0 : Math.max(0, Math.min(0.2, Number(spec.grade ?? (lum(ambient) < 0.62 ? 0.055 : 0))));
   if (grade > 0) {
-    const mx = Math.max(...ambient, 1), mn = Math.min(...ambient);
+    const mx = Math.max(...ambientHue, 1), mn = Math.min(...ambientHue);
     // push the hue: what the veil adds is the ambient with its grey taken out
-    const hue = ambient.map(c => ((c - mn * 0.7) / (mx - mn * 0.7 || 1)) * 255);
+    const hue = ambientHue.map(c => ((c - mn * 0.7) / (mx - mn * 0.7 || 1)) * 255);
     for (let py = 0; py < H; py++) {
       for (let px = 0; px < W; px++) {
         if (voidAt(px, py)) continue;
         const o = (py * W + px) * 3;
-        veil[o] += hue[0] * grade; veil[o + 1] += hue[1] * grade; veil[o + 2] += hue[2] * grade;
+        // ceilings and rock tops take little of it: tinted as much as the floor they would come forward
+        const g = grid[Math.floor(py / res) * map.width + Math.floor(px / res)] === 2 ? grade * 0.3 : grade;
+        veil[o] += hue[0] * g; veil[o + 1] += hue[1] * g; veil[o + 2] += hue[2] * g;
       }
     }
     hasVeil = true;
@@ -631,7 +667,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
   }
   // ceilings and the rock mass of a cave can sit under the ambient level, so floor and
   // mass are told apart in the dark ("ceiling": 0.75)
-  const ceilingLevel = Math.max(0.3, Math.min(1, spec.ceiling ?? (lum(ambient) < 0.62 ? 0.8 : 1)));
+  const ceilingLevel = Math.max(0.3, Math.min(1, spec.ceiling ?? (lum(ambient) < 0.62 ? 0.62 : 1)));
   let shade = null;
   if (occ > 0) {
     shade = new Float32Array(W * H);
@@ -659,20 +695,24 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
   // ---- sun: what buildings throw on open ground --------------------------------------
   // Outdoors the direction of daylight is read from shadows, not from rays.
   let cast = null, castStrength = 0, sunCast = 0, shine = 0, shineColor = null, sunDir = [0, 1];
+  // "sun.variation": broad, soft differences in how bright the sunlit ground is (thin cloud, the lie of the land)
+  const dayVar = spec.sun && lum(ambientHue) >= 0.62 ? Math.max(0, Math.min(0.25, Number((spec.sun === true ? {} : spec.sun).variation ?? 0.16))) : 0;
   if (spec.sun) {
     const s = spec.sun === true ? {} : spec.sun;
     const angle = ((Number(s.angle ?? 125)) * Math.PI) / 180; // the way the light travels
     const ax = Math.cos(angle), ay = Math.sin(angle);
     const len = Math.max(0.3, Math.min(6, Number(s.length) || 1.4));
     sunDir = [ax, ay];
-    castStrength = Math.max(0, Math.min(0.8, s.strength ?? 0.42));
-    shine = Math.max(0, Math.min(0.4, s.shine ?? 0.2));
+    const nightSun = lum(ambientHue) < 0.62;
+    castStrength = Math.max(0, Math.min(0.8, s.strength ?? (nightSun ? 0.14 : 0.42)));
+    if (nightSun) castStrength = Math.min(castStrength, 0.2); // a moon shadow never competes with a lamp
+    shine = Math.max(0, Math.min(0.4, s.shine ?? (nightSun ? 0.04 : 0.2)));
     shineColor = color(s.color ?? [255, 230, 176], "sun.color", PRESETS);
     cast = new Float32Array(W * H);
     const far = new Float32Array(W * H); // how far along its shadow a spot lies: 0 at the foot of the caster, 1 at the tip
     // what stands on the ground besides walls, and how far each thing reaches: a tree with
     // its crown, a post, a rock, a fence
-    const reachOf = new Float32Array(map.width * map.height), thin = new Uint8Array(map.width * map.height);
+    const reachOf = new Float32Array(map.width * map.height), thin = new Uint8Array(map.width * map.height), mass = new Uint8Array(map.width * map.height);
     if (solid) {
       const solidAt = (x, y) => x >= 0 && y >= 0 && x < map.width && y < map.height && grid[y * map.width + x] === 0 && solid(x, y);
       const crownAt = (x, y) => canopyAt(x, y) && !solidAt(x, y);
@@ -680,6 +720,15 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         if (!solidAt(x, y)) continue;
         let h = 1;
         while (h < 4 && crownAt(x, y - h)) h++;
+        if (h === 1) {
+          let n = 0;
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+            if (!dx && !dy) continue;
+            const xx = x + dx, yy = y + dy;
+            if (xx < 0 || yy < 0 || xx >= map.width || yy >= map.height || solidAt(xx, yy) || canopyAt(xx, yy)) n++;
+          }
+          if (n >= 5) { h = 3; mass[y * map.width + x] = 1; } // part of a mass of trees or rocks, not a thing on its own
+        }
         let wide = 1;
         if (h > 1) { if (crownAt(x - 1, y - 1)) wide++; if (crownAt(x + 1, y - 1)) wide++; }
         reachOf[y * map.width + x] = Math.min(4.5, len * (0.28 + 0.34 * h));
@@ -712,7 +761,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
             // a thing: its shadow leaves from its foot (the lower part of its cell), as wide
             // as the thing, thin for a post
             const fx = sx - cx, fy = sy - cy;
-            if (fy > 0.5 && (!thin[at] || (fx > 0.32 && fx < 0.68)) && d <= reach) {
+            if ((mass[at] || fy > 0.5) && (!thin[at] || (fx > 0.32 && fx < 0.68)) && d <= reach) {
               const k = 0.85 * smooth((1 - d / reach) / 0.3) * groundW[py * W + px];
               if (k > best) { best = k; bestFar = d / reach; }
             }
@@ -765,6 +814,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const near = dAt(px, py);
         if (near > 0) base = 1 - dStrength * near * smooth((0.52 - dNoise(px, py)) / 0.14);
       }
+      if (dayVar && grid[Math.floor(py / res) * map.width + Math.floor(px / res)] === 0) base *= 1 - dayVar * (0.65 * noise((px + 0.5) / res / 7, (py + 0.5) / res / 7, 71) + 0.35 * noise((px + 0.5) / res / 2.6, (py + 0.5) / res / 2.6, 73));
       // light adds to the ambient level; the brightest channel is kept at or under white so colour survives
       const tileIndex = Math.floor(py / res) * map.width + Math.floor(px / res);
       const amb = ambField ? [ambField[i * 3], ambField[i * 3 + 1], ambField[i * 3 + 2]] : ambient;
@@ -834,7 +884,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     }
   }
   const open = grid.reduce((n, v) => n + (v !== 2 ? 1 : 0), 0) * res * res;
-  return { image: img, glow: glowImage, lights: lights.length + windows.length, shafts: beamCount, sunCast: cast ? sunCast : null, tileLight, grid, ambientLevel: lum(ambient), colors: lights.map(l => l.color),
+  return { image: img, glow: glowImage, lights: lights.length + windows.length, shafts: beamCount, sunCast: cast ? sunCast : null, live, tileLight, grid, ambientLevel: lum(ambient), colors: lights.map(l => l.color),
     zoneOf, zones: zones.map(z => ({ name: z.name, level: lum(z.ambient), ambient: z.ambient })), sources: lights.map(l => ({ x: l.x, y: l.y, hx: l.hx ?? l.x, hy: l.hy ?? l.y - l.lift, radius: l.radius, color: l.color, strip: l.seg ? [l.seg[0] * 2, l.seg[1] * 2] : null })),
     // the level of the darkest floor a player can stand on: what "how dark is this map" means when rooms differ
     floorLevel: (() => { let m = 2; for (let t = 0; t < grid.length; t++) if (grid[t] === 0) m = Math.min(m, zoneOf[t] >= 0 ? lum(zones[zoneOf[t]].ambient) : lum(ambient)); return m > 1 ? lum(ambient) : m; })(), ambient, litShare: open ? lit / open : 0, resolution: res };

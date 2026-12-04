@@ -41,6 +41,8 @@
  *   <light:2,#ff963c,flicker,0.5>   a number from 0 to 1 sets its strength
  *   <light:3,#ff4c42,pulse>     that breathes slowly (a beacon, a reactor)
  *   <light:3,#ff4c42,blink>     that goes on and off (an alarm)
+ *   <light-live:picture,x,y,w,h>  (written by the map builder) the light's own
+ *                               pool as a picture, so the moving part stops at walls
  *
  * Event lights follow the event and go out when it has no active page or is
  * erased. Moving lights are round and are not stopped by walls: keep them
@@ -101,6 +103,25 @@
         return sprite;
     };
 
+    // how strong a moving light is right now, and how much larger or smaller (flames only)
+    const liveState = sprite => {
+        const spec = sprite._spec;
+        let alpha = spec.strength, size = 1;
+        if (!window.__rmmzStill) {
+            const t = Graphics.frameCount + sprite._phase;
+            if (spec.flicker) {
+                const n = Math.sin(t * 0.21) * 0.5 + Math.sin(t * 0.37 + 1.3) * 0.3 + Math.sin(t * 0.93) * 0.2;
+                size = 1 + n * 0.06;
+                alpha = spec.strength * (0.8 + n * 0.2);
+            } else if (spec.pulse) {
+                alpha = spec.strength * (0.5 + 0.5 * Math.sin(t * 0.035));
+            } else if (spec.blink) {
+                alpha = spec.strength * Math.max(0, Math.min(1, Math.sin(Graphics.frameCount * 0.105) * 4 + 0.5));
+            }
+        }
+        return { alpha: alpha, size: size };
+    };
+
     const placeGlow = (sprite, x, y, visible) => {
         const spec = sprite._spec;
         sprite.visible = visible;
@@ -158,7 +179,21 @@
         for (const event of $gameMap.events()) {
             const data = event.event();
             if (data && data.meta && data.meta.light) {
-                const sprite = makeGlow(parseLight(data.meta.light));
+                const spec = parseLight(data.meta.light);
+                // <light-live:picture,x,y,w,h>: this light's own pool, baked with the walls
+                // that stop it, as a picture placed on the map (tiles). The game moves its
+                // strength; without it, a round glow stands in.
+                const liveTag = String(data.meta["light-live"] || "").split(",").map(v => v.trim());
+                let sprite;
+                if (liveTag.length >= 5 && liveTag[0]) {
+                    sprite = new Sprite(ImageManager.loadParallax(liveTag[0]));
+                    sprite.blendMode = PIXI.BLEND_MODES.ADD;
+                    sprite._spec = spec;
+                    sprite._phase = Math.random() * 100;
+                    sprite._live = { x: Number(liveTag[1]), y: Number(liveTag[2]), w: Number(liveTag[3]), h: Number(liveTag[4]) };
+                } else {
+                    sprite = makeGlow(spec);
+                }
                 sprite._event = event;
                 layer._eventGlows.push(sprite);
                 layer.addChild(sprite);
@@ -241,6 +276,17 @@
         for (const sprite of layer._eventGlows) {
             const event = sprite._event;
             const on = !event._erased && event._pageIndex >= 0 && !event.isTransparent();
+            if (sprite._live) {
+                const bm = sprite.bitmap;
+                sprite.visible = on && !!bm && bm.isReady() && bm.width > 0;
+                if (sprite.visible) {
+                    sprite.x = Math.round((sprite._live.x - $gameMap.displayX()) * tw);
+                    sprite.y = Math.round((sprite._live.y - $gameMap.displayY()) * th);
+                    sprite.scale.set((sprite._live.w * tw) / bm.width, (sprite._live.h * th) / bm.height);
+                    sprite.alpha = liveState(sprite).alpha;
+                }
+                continue;
+            }
             placeGlow(sprite, event.screenX(), event.screenY() - th / 2, on);
         }
         if (layer._playerGlow) {

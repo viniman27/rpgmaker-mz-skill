@@ -462,8 +462,8 @@ test("baked light: sources, walls that stop them, the picture and the map tag", 
     const px = (x, y) => baked.image.data[(Math.floor((y + 0.5) * baked.resolution) * baked.image.width + Math.floor((x + 0.5) * baked.resolution)) * 4];
     assert.ok(px(5, 12) > 175, "bright at the source");
     assert.ok(px(5, 9) > 60, "the wall face of the room takes light");
-    assert.equal(px(5, 7), 56, "the ceiling gets no light and, on a dark map, sits under the ambient level");
-    assert.equal(px(5, 4), 70, "the room behind the wall gets nothing");
+    assert.equal(px(5, 7), 45, "the ceiling gets no light and, on a dark map, sits under the ambient level");
+    assert.equal(px(5, 4), 73, "the room behind the wall gets nothing");
     assert.ok(px(8, 12) > px(1, 12) - 200 && px(8, 12) < px(5, 12), "falls off with distance");
     assert.throws(() => bakeLight(map, { ambient: "nope" }), /ambient/);
 
@@ -632,7 +632,7 @@ test("baked light: glow picture, window light, shafts, haze, canopy shadow, wall
     // the sun gives direction with shadows: the floor below a wall is shaded, the middle of the room is not
     const sun = bakeLight(map, { ambient: "day", occlusion: 0, sun: { angle: 90, length: 1.5, strength: 0.4 } });
     assert.ok(at(sun.image, sun.resolution, 5.5, 10.3) < 200, "shadow under the wall");
-    assert.equal(at(sun.image, sun.resolution, 5.5, 12.8), 255, "open floor stays lit");
+    assert.ok(at(sun.image, sun.resolution, 5.5, 12.8) >= 230, "open floor stays lit (it varies a little from place to place)");
     const dp = bakeLight(map, { ambient: "day", occlusion: 0, dapple: { strength: 0.5 } });
     let dark = 0, light = 0;
     for (let i = 0; i < dp.image.data.length; i += 4) { if (dp.image.data[i] < 200) dark++; else light++; }
@@ -669,7 +669,7 @@ test("light: zones, windows in any wall, shadows of objects, emitters on walls, 
     // daylight through the door in the bottom wall falls up into the room
     const door = bakeLight(map, { ambient: "dark", occlusion: 0, bounce: 0, windows: [{ x: 4, y: 14, width: 2, dir: "up", length: 3, skew: 0, source: false }] });
     assert.ok(at(door.image, door.resolution, 4.5, 12.5) > 105, "lit in front of the door");
-    assert.equal(at(door.image, door.resolution, 4.5, 10.2), 70, "not beyond its length");
+    assert.equal(at(door.image, door.resolution, 4.5, 10.2), 73, "not beyond its length");
     assert.throws(() => bakeLight(map, { windows: [{ x: 5, y: 9, dir: "sideways" }] }), /down, up, left, right/);
     // a solid object throws a shorter shadow than a wall, and only on the ground
     const sun = bakeLight(map, { ambient: "day", occlusion: 0, sun: { angle: 90, length: 2, strength: 0.4 } }, { solid: (x, y) => x === 15 && y === 11 });
@@ -743,9 +743,9 @@ test("light: strips, lights that move, rows by repeat, shadows of objects, one k
     // a tree: one shadow from its foot the way the light travels, longer with its crown
     const tall = (x, y) => (x === 5 && y === 12) || (x === 15 && y === 12);
     const crown = (x, y) => tall(x, y) || (x === 15 && (y === 11 || y === 10));
-    const sun = bakeLight(map, { ambient: "day", occlusion: 0, sun: { angle: 90, length: 1.5, strength: 0.4 } }, { solid: tall, canopy: crown });
+    const sun = bakeLight(map, { ambient: "day", occlusion: 0, sun: { angle: 90, length: 1.5, strength: 0.4, variation: 0 } }, { solid: tall, canopy: crown });
     assert.ok(at(sun.image, sun.resolution, 5.5, 13.2) < 235, "shadow below the object");
-    assert.equal(at(sun.image, sun.resolution, 7.5, 12.5), 255, "none beside it");
+    assert.ok(at(sun.image, sun.resolution, 7.5, 12.5) >= 230, "none beside it");
     assert.ok(at(sun.image, sun.resolution, 15.5, 13.8) < at(sun.image, sun.resolution, 5.5, 13.8), "the taller one reaches further");
 
     // added light has a ceiling: a shaft pushed far past its range does not wipe the floor out
@@ -803,6 +803,51 @@ test("states: the same place in another condition, built from one plan", () => {
     bp.states.alert.decor.ghost = { light: null };
     fs.writeFileSync(path.join(root, "st.json"), JSON.stringify(bp));
     assert.match(rmmz(root, "map", "build", path.join(root, "st.json"), "--state", "alert").stderr, /nothing in the plan is called "ghost"/);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("light: what moves stops at walls, daylight through doors, a line with gaps", () => {
+  const root = makeProject();
+  try {
+    paint(root);
+    const bp = structuredClone(ROOMS);
+    bp.entry = [4, 13];
+    // a flame near the wall between the two rooms: its live part is its own pool, cut by that wall
+    bp.decor.push({ name: "brazier", x: 8, y: 12, tile: "lamp", through: true, light: { color: "fire", radius: 4, flicker: true } });
+    bp.light = { ambient: "interior_night" };
+    fs.writeFileSync(path.join(root, "lv.json"), JSON.stringify(bp));
+    let cli = rmmz(root, "map", "build", path.join(root, "lv.json"));
+    assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+    let map = new Project(root).map(3);
+    const note = map.events.find(e => e && e.name === "brazier").note;
+    const m = /<light-live:(light_map003_live1),([\d.]+),([\d.]+),([\d.]+),([\d.]+)>/.exec(note);
+    assert.ok(m, note);
+    const size = pngSize(path.join(root, "img/parallaxes", m[1] + ".png"));
+    assert.ok(size.width > 48 && size.height > 48);
+    assert.ok(Number(m[2]) + Number(m[4]) <= 20.01 && Number(m[2]) >= 3.9, "placed on the map where the light is");
+    // building again without the flame takes the tag away
+    bp.decor = bp.decor.filter(d => d.name !== "brazier");
+    // daylight through the door of the plan
+    bp.light = { ambient: "interior", doorLight: true };
+    fs.writeFileSync(path.join(root, "lv.json"), JSON.stringify(bp));
+    cli = rmmz(root, "map", "build", path.join(root, "lv.json"));
+    assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+    assert.match(cli.stdout, /1 source\(s\)/);
+    map = new Project(root).map(3);
+    assert.ok(!map.events.some(e => e && /light-live/.test(e.note)));
+    // a strip laid with holes in it
+    bp.light = { ambient: "interior" };
+    bp.objects.push(...[2, 3, 4, 6, 7, 8].map(x => ({ tile: "lamp", x, y: 12, layer: "overlay" })));
+    fs.writeFileSync(path.join(root, "lv.json"), JSON.stringify(bp));
+    cli = rmmz(root, "map", "build", path.join(root, "lv.json"));
+    assert.doesNotMatch(cli.stdout, /stops and starts/, "one gap alone is not a pattern");
+    bp.objects = bp.objects.filter(o => !(o.y === 12 && o.x === 7));
+    bp.objects.push({ tile: "lamp", x: 9, y: 12, layer: "overlay" });
+    fs.writeFileSync(path.join(root, "lv.json"), JSON.stringify(bp));
+    cli = rmmz(root, "map", "build", path.join(root, "lv.json"));
+    assert.match(cli.stdout + cli.stderr, /stops and starts for no visible reason: "lamp" along row 12: 2 gaps/);
   } finally {
     cleanup(root);
   }

@@ -743,6 +743,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
           }
         } catch { /* a missing sheet is reported elsewhere */ }
       }
+      if (live) { made.live = true; made.liveGain = 1 / bakedShare; made.eventRef = ev; }
       decorLights.push({ ...made, kind: String(d.kind || (d.sheet ? d.sheet + ":" + (d.index ?? 0) : d.tile)) });
     }
     if (d.window) {
@@ -751,7 +752,8 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
       const fw = d.footprint ? d.footprint[0] : 1;
       decorWindows.push({ ...w, x: d.x - Math.floor((fw - 1) / 2), y: d.y, width: w.width ?? fw });
     }
-    decor.push({ id: addEvent(map, ev), name: ev.name, x: d.x, y: d.y });
+    ev.id = addEvent(map, ev); // (the map keeps a copy: the id is how to find it again)
+    decor.push({ id: ev.id, name: ev.name, x: d.x, y: d.y });
     // A solid object should block. Events alone do not guarantee it: pixel-movement
     // plugins give them a collider smaller than the tile, and big objects cover several
     // tiles. An invisible blocked tile under the footprint works everywhere.
@@ -821,6 +823,46 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
   if ((rested || [...(bp.decor || []), ...(bp.events || [])].some(d => Array.isArray(d.offset))) && !project.plugins.some(p => p.name === OFFSET_PLUGIN && p.status)) {
     warnings.push(`"offset" is written to the event notes, but the game only applies it with the helper plugin: rmmz plugin helper ${OFFSET_PLUGIN}. Until then those objects sit on the grid.`);
   }
+  // ---- layout: a line of the same thing that stops and starts ----------------------------
+  // A strip of light, a kerb, a row of tiles laid along a floor is one line. One- and
+  // two-cell gaps in it, with nothing there that explains them, read as a mistake.
+  {
+    const lines = new Map(); // "tile|h|row" or "tile|v|col" -> positions along the line
+    for (const o of bp.objects || []) {
+      if (!o || !Number.isInteger(o.x) || !Number.isInteger(o.y)) continue;
+      let t; try { t = resolveTile(o.tile, tiles, "objects.tile"); } catch { continue; }
+      if (!t || t.w > 1 || t.h > 1) continue;
+      for (const [dir, key, pos] of [["h", o.y, o.x], ["v", o.x, o.y]]) {
+        const k = `${o.tile}|${dir}|${key}`;
+        (lines.get(k) || lines.set(k, []).get(k)).push(pos);
+      }
+    }
+    const broken = [];
+    for (const [k, list] of lines) {
+      const [tile, dir, key] = k.split("|");
+      const at = [...new Set(list)].sort((a, b) => a - b);
+      if (at.length < 5) continue;
+      // only a line: most of its cells touch the next one
+      let touching = 0;
+      for (let i = 1; i < at.length; i++) if (at[i] - at[i - 1] === 1) touching++;
+      if (touching < at.length * 0.5) continue;
+      const gaps = [];
+      for (let i = 1; i < at.length; i++) {
+        const gap = at[i] - at[i - 1] - 1;
+        if (gap < 1 || gap > 2) continue;
+        // a gap is explained by something standing in it or by a way through beside it (a door, a crossing)
+        let explained = false;
+        for (let g = at[i - 1] + 1; g < at[i] && !explained; g++) {
+          const x = dir === "h" ? g : Number(key), y = dir === "h" ? Number(key) : g;
+          if (getTile(map, x, y, 2) || getTile(map, x, y, 3) || getTile(map, x, y, 1)) explained = true; // something else lies or stands there
+          if (map.events.some(e => e && Math.abs(e.x - x) + Math.abs(e.y - y) <= 1 && /door|gate/i.test(e.name + " " + (e.pages[0] ? e.pages[0].image.characterName : "")))) explained = true;
+        }
+        if (!explained) gaps.push(dir === "h" ? `(${at[i - 1] + 1},${key})` : `(${key},${at[i - 1] + 1})`);
+      }
+      if (gaps.length >= 2) broken.push(`"${tile}" along ${dir === "h" ? "row" : "column"} ${key}: ${gaps.length} gaps, at ${gaps.slice(0, 4).join(", ")}${gaps.length > 4 ? ", ..." : ""}`);
+    }
+    if (broken.length) warnings.push(`A line that stops and starts for no visible reason: ${broken.slice(0, 4).join("; ")}${broken.length > 4 ? "; ..." : ""}. A floor strip, a kerb or a rail is one continuous run (lay it with "repeat": { "to": [x, y], "every": 1 }), broken only where something crosses it: a doorway, a junction, a piece of furniture.`);
+  }
   // ---- layout: a ceiling people can walk on, doors that open on bare ground ---------------
   if (tileset && bp.ceiling !== undefined) {
     try {
@@ -875,7 +917,17 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
       throw new RmmzError(`light.windows[${i}] at (${w.x},${w.y}): no window is drawn on the wall there, so the light would come out of a bare wall. Place the window first (an object tile or a decoration; "window": {...} on the decoration adds its light), or say "source": false for an opening that is out of sight (a skylight).`);
     });
     const windows = [...(spec.windows || []), ...decorWindows];
-    for (const key of Object.keys(spec)) if (!["ambient", "lights", "windows", "sun", "shafts", "haze", "dapple", "occlusion", "bounce", "ceiling", "zones", "dark", "exposure", "grade", "vignette", "shimmer", "variable", "player"].includes(key)) throw new RmmzError(`light: unknown key "${key}". Known: ambient, lights, windows, sun, shafts, haze, dapple, zones, ceiling, occlusion, bounce, dark, exposure, vignette, shimmer, variable, player.`);
+    // "doorLight": daylight (or any light) coming in through the doors of the plan. A door
+    // in the bottom wall throws it up into the room, a door in a side wall across it.
+    if (spec.doorLight) {
+      const dl = typeof spec.doorLight === "object" ? spec.doorLight : {};
+      for (const door of bp.doors || []) {
+        const type = door.type || "bottom";
+        // not a beam: the sky seen through a doorway, a soft fan that fades into the room
+        if (type === "bottom") lights.push({ x: door.x + ((door.width || 1) - 1) / 2, y: door.y - 0.6, radius: dl.length ?? 4, color: dl.color ?? [238, 242, 255], intensity: dl.intensity ?? 0.8, cone: { angle: 270, spread: dl.spread ?? 150 }, source: false });
+      }
+    }
+    for (const key of Object.keys(spec)) if (!["ambient", "lights", "windows", "sun", "shafts", "haze", "dapple", "occlusion", "bounce", "ceiling", "zones", "dark", "exposure", "grade", "doorLight", "vignette", "shimmer", "variable", "player"].includes(key)) throw new RmmzError(`light: unknown key "${key}". Known: ambient, lights, windows, sun, shafts, haze, dapple, zones, ceiling, occlusion, bounce, dark, exposure, vignette, shimmer, variable, player.`);
     // a room can have its own ambient level: "ambient" on the room
     const zones = [...(spec.zones || []), ...(bp.rooms || []).filter(r => r.ambient !== undefined).map(r => ({ x: r.x, y: r.y, w: r.w, h: r.h, ambient: r.ambient, name: r.name }))];
     // what stands on the ground besides walls: it throws a shadow in the sun (solid) and
@@ -934,6 +986,19 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
     map.note = (map.note ? map.note + " " : "") + `<lightmap:${name}>` + (variable ? ` <lightmap-var:${variable}>` : "");
     if (baked.glow) {
       project.pendingImages.set(`img/parallaxes/${name}_glow.png`, baked.glow);
+    }
+    // the live part of each moving light: its own pool as a picture, named on its event
+    for (const event of map.events) if (event) event.note = String(event.note || "").replace(/\s*<light-live:[^>]*>/g, "");
+    (baked.live || []).forEach((lv, n) => {
+      const src = lights[lv.index];
+      if (!src || !src.eventRef) return;
+      const file = `${name}_live${n + 1}`;
+      project.pendingImages.set(`img/parallaxes/${file}.png`, lv.image);
+      const r3 = v => Math.round(v * 1000) / 1000;
+      const target = map.events[src.eventRef.id];
+      if (target) target.note += ` <light-live:${file},${r3(lv.x)},${r3(lv.y)},${r3(lv.w)},${r3(lv.h)}>`;
+    });
+    if (baked.glow) {
       map.note += ` <lightmap-glow:${name}_glow>`;
       if (spec.shimmer ?? !!(spec.shafts || spec.haze)) map.note += " <lightmap-shimmer>";
     }
@@ -1531,6 +1596,11 @@ function lightReview(map, baked, tileset, { entry = null, dark = null, exits: de
  * on a pole: the pool is at its foot and the halo that many tiles above the pool.
  */
 function emitterLight(l, ex, ey) {
+  if (l.aim !== undefined && l.cone === undefined) {
+    const angle = { right: 0, down: 90, left: 180, up: 270 }[l.aim] ?? Number(l.aim);
+    if (!Number.isFinite(angle)) throw new RmmzError('light.aim: "down", "up", "left", "right" or an angle in degrees (0 right, 90 down).');
+    l = { ...l, cone: { angle, spread: l.spread ?? 100 } };
+  }
   const moved = l.dx !== undefined || l.dy !== undefined;
   const lifted = l.lift !== undefined;
   return {
