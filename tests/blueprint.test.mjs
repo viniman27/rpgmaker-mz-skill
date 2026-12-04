@@ -852,3 +852,41 @@ test("light: what moves stops at walls, daylight through doors, a line with gaps
     cleanup(root);
   }
 });
+
+test("light: the shape of a pool, sky light, reflections, solid ground", async () => {
+  const root = makeProject();
+  try {
+    paint(root);
+    const { bakeLight, lightGrid } = await import("../skills/rpgmaker-mz/scripts/lib/light.mjs");
+    const bp = structuredClone(ROOMS);
+    fs.writeFileSync(path.join(root, "p.json"), JSON.stringify(bp));
+    const cli = rmmz(root, "map", "build", path.join(root, "p.json"));
+    assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+    const map = new Project(root).map(3);
+    const at = (im, r, x, y, c = 0) => im.data[(Math.floor(y * r) * im.width + Math.floor(x * r)) * 4 + c];
+    // a pool on the floor is wider than it is deep; "squash": 1 makes it a circle again
+    const one = { x: 5, y: 11, radius: 2.4, color: "white", rough: 0 };
+    const flat = bakeLight(map, { ambient: "interior_night", occlusion: 0, lights: [one] });
+    const round = bakeLight(map, { ambient: "interior_night", occlusion: 0, lights: [{ ...one, squash: 1 }] });
+    assert.ok(at(flat.image, flat.resolution, 7.2, 11.5) > at(flat.image, flat.resolution, 5.5, 13.2) + 8, "further to the side than down");
+    assert.ok(Math.abs(at(round.image, round.resolution, 7.2, 11.5) - at(round.image, round.resolution, 5.5, 13.2)) < 8, "a circle when asked");
+    // sky light adds to a bright room; a lamp of the same strength barely does
+    const sky = bakeLight(map, { ambient: "interior_day", occlusion: 0, lights: [{ ...one, sky: true, source: false }] });
+    const lamp = bakeLight(map, { ambient: "interior_day", occlusion: 0, lights: [{ ...one, source: false }] });
+    assert.ok(sky.glow && at(sky.glow, sky.resolution, 5.5, 11.5) > (lamp.glow ? at(lamp.glow, lamp.resolution, 5.5, 11.5) : 0) + 20, "sky light is added");
+    // a reflection runs down the floor from under the light, and only when asked for
+    const wet = bakeLight(map, { ambient: "interior_night", occlusion: 0, reflect: 0.5, lights: [{ ...one, y: 10 }] });
+    const dry = bakeLight(map, { ambient: "interior_night", occlusion: 0, lights: [{ ...one, y: 10 }] });
+    assert.ok(at(wet.glow, wet.resolution, 5.5, 12.2) > at(dry.glow, dry.resolution, 5.5, 12.2) + 6, "a streak below the light");
+    assert.ok(Math.abs(at(wet.glow, wet.resolution, 7.5, 12.2) - at(dry.glow, dry.resolution, 7.5, 12.2)) < 4, "not beside it");
+    // ground marked as mass is ceiling to the light: it stops it and sits under the floor
+    const mass = (x, y) => x === 7 && y >= 9 && y <= 13;
+    assert.equal(lightGrid(map, null, mass)[11 * map.width + 7], 2);
+    const big = { ...one, radius: 4.5 }, open = bakeLight(map, { ambient: "interior_night", occlusion: 0, lights: [big] });
+    const walled = bakeLight(map, { ambient: "interior_night", occlusion: 0, lights: [big] }, { mass });
+    assert.ok(at(walled.image, walled.resolution, 8.5, 11.5) < at(open.image, open.resolution, 8.5, 11.5) - 10, "no light behind the mass");
+    assert.ok(at(walled.image, walled.resolution, 7.5, 11.5) < at(walled.image, walled.resolution, 8.5, 11.5), "the mass itself is darker than unlit floor");
+  } finally {
+    cleanup(root);
+  }
+});

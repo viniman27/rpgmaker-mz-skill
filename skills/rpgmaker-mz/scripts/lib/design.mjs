@@ -924,10 +924,10 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
       for (const door of bp.doors || []) {
         const type = door.type || "bottom";
         // not a beam: the sky seen through a doorway, a soft fan that fades into the room
-        if (type === "bottom") lights.push({ x: door.x + ((door.width || 1) - 1) / 2, y: door.y - 0.6, radius: dl.length ?? 4, color: dl.color ?? [238, 242, 255], intensity: dl.intensity ?? 0.8, cone: { angle: 270, spread: dl.spread ?? 150 }, source: false });
+        if (type === "bottom") lights.push({ x: door.x + (door.width || 1) / 2, y: door.y - 0.08, exact: true, radius: (dl.length ?? 4) + 1, color: dl.color ?? [238, 242, 255], intensity: dl.intensity ?? 0.8, cone: { angle: 270, spread: dl.spread ?? 170 }, source: false, sky: true, rough: 0.05, squash: 1 });
       }
     }
-    for (const key of Object.keys(spec)) if (!["ambient", "lights", "windows", "sun", "shafts", "haze", "dapple", "occlusion", "bounce", "ceiling", "zones", "dark", "exposure", "grade", "doorLight", "vignette", "shimmer", "variable", "player"].includes(key)) throw new RmmzError(`light: unknown key "${key}". Known: ambient, lights, windows, sun, shafts, haze, dapple, zones, ceiling, occlusion, bounce, dark, exposure, vignette, shimmer, variable, player.`);
+    for (const key of Object.keys(spec)) if (!["ambient", "lights", "windows", "sun", "shafts", "haze", "dapple", "occlusion", "bounce", "ceiling", "zones", "dark", "exposure", "grade", "doorLight", "mass", "reflect", "vignette", "shimmer", "variable", "player"].includes(key)) throw new RmmzError(`light: unknown key "${key}". Known: ambient, lights, windows, sun, shafts, haze, dapple, zones, ceiling, occlusion, bounce, dark, exposure, vignette, shimmer, variable, player.`);
     // a room can have its own ambient level: "ambient" on the room
     const zones = [...(spec.zones || []), ...(bp.rooms || []).filter(r => r.ambient !== undefined).map(r => ({ x: r.x, y: r.y, w: r.w, h: r.h, ambient: r.ambient, name: r.name }))];
     // what stands on the ground besides walls: it throws a shadow in the sun (solid) and
@@ -936,6 +936,31 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
     const objectAt = (x, y, test) => inBounds(map, x, y) && [2, 3].some(z => { const id = getTile(map, x, y, z); return id && flagsOf && test(flagsOf[id] || 0); });
     const solid = (x, y) => objectAt(x, y, f => (f & 0x10) === 0 && (f & 0x0f) === 0x0f);
     const canopy = (x, y) => objectAt(x, y, f => (f & 0x10) !== 0 || (f & 0x0f) === 0x0f);
+    // drawn over the player (star): a crown, a roof edge, the head of a post
+    const above = (x, y) => objectAt(x, y, f => (f & 0x10) !== 0);
+    // ground nobody can stand on and nothing stands on: a hull, bedrock, the mass between rooms
+    let outside = null;
+    if ((bp.rooms || []).length && Array.isArray(bp.entry) && flagsOf) {
+      const g0 = lightGrid(map), seen = new Uint8Array(map.width * map.height);
+      const open = (x, y) => inBounds(map, x, y) && g0[y * map.width + x] === 0 && passableMask(map, flagsOf, x, y) !== 0;
+      const queue = [[bp.entry[0], bp.entry[1]]];
+      if (open(queue[0][0], queue[0][1])) seen[queue[0][1] * map.width + queue[0][0]] = 1; else queue.pop();
+      while (queue.length) {
+        const [x, y] = queue.pop();
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) { const xx = x + dx, yy = y + dy; if (open(xx, yy) && !seen[yy * map.width + xx]) { seen[yy * map.width + xx] = 1; queue.push([xx, yy]); } }
+      }
+      if (seen.some(v => v)) {
+        const inRoom = (x, y) => bp.rooms.some(r => x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h);
+        outside = (x, y) => g0[y * map.width + x] === 0 && !seen[y * map.width + x] && !inRoom(x, y) && !getTile(map, x, y, 2) && !getTile(map, x, y, 3) && !map.events.some(e => e && e.x === x && e.y === y);
+      }
+    }
+    const mass = (x, y) => {
+      if (outside && outside(x, y)) return true;
+      const id = getTile(map, x, y, 0);
+      if (!flagsOf || !(id >= TILE.A2 && id < TILE.A3) && !(id >= TILE.A5 && id < TILE.A1)) return false;
+      if (((flagsOf[id] || 0) & 0x0f) !== 0x0f) return false;
+      return !getTile(map, x, y, 1) && !getTile(map, x, y, 2) && !getTile(map, x, y, 3);
+    };
     // A lamp or a lit window on a wall face: it glows on its wall, and a soft, weaker patch
     // of its light lies on the ground at the foot of the wall when the wall is low enough
     // for it to reach. A full pool dropped on the ground rows below a window reads as a
@@ -964,7 +989,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
     // a pool far from what emits it
     const adrift = decorLights.filter(l => l.hx !== undefined && l.strip === undefined && !l.pointHalo && Math.hypot(l.x - l.hx, l.y - l.hy) > 1.6);
     if (adrift.length) warnings.push(`light: ${adrift.length} light(s) have their pool more than a tile and a half from the thing that emits them (${adrift.slice(0, 5).map(l => `${l.kind} at (${Math.floor(l.hx)},${Math.floor(l.hy)})`).join(", ")}${adrift.length > 5 ? ", ..." : ""}). A pool on the ground with its lamp somewhere else reads as a light with no source. Leave "dx"/"dy" out for things on a wall (the light finds the foot of the wall by itself), and use "lift" only for a lamp on a pole.`);
-    const baked = bakeLight(map, { ...spec, lights, windows, zones }, { tileSize: project.system.tileSize || 48, solid, canopy });
+    const baked = bakeLight(map, { ...spec, lights, windows, zones, ceilingDay: (bp.rooms || []).length && !spec.sun ? 0.7 : 1 }, { tileSize: project.system.tileSize || 48, solid, canopy, mass, above });
     if (spec.shafts && typeof spec.shafts === "object" && spec.shafts.intensity > 0.4) warnings.push(`light.shafts.intensity ${spec.shafts.intensity}: over about 0.35 the patch where the beam lands burns out. A shaft is the faintest light on a map; to make the spot matter, clear other lamps away from it instead.`);
     const hot = lights.filter(l => l && l.intensity > 2.2).length;
     if (hot) warnings.push(`light: ${hot} light(s) with "intensity" over 2.2. Past about 1.8 a light only burns out the map under it; make it larger ("radius") or remove its neighbours instead.`);
@@ -1019,7 +1044,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
       notes.push(`light: the player carries a light of ${p.radius} tile(s)${p.switch !== undefined ? " while that switch is ON" : ""}; it shows in the game, not in the static render.`);
     }
     lightInfo = { name, lights: baked.lights, litShare: baked.litShare, variable, level: baked.floorLevel ?? baked.ambientLevel, level0: (baked.floorLevel ?? baked.ambientLevel) / Math.max(0.5, Number(spec.exposure && spec.exposure.ambient) || 1),
-      chosenDark: typeof spec.ambient === "string" && ["dark", "horror", "blackout", "derelict"].includes(spec.ambient),
+      chosenDark: typeof spec.ambient === "string" && ["dark", "horror", "blackout"].includes(spec.ambient),
       sources: baked.sources.map((src, k) => ({ ...src, what: (lights[k] && lights[k].kind ? lights[k].kind + (lights[k].source === false ? " (spill)" : "") : `lights[${k}]`) })) };
     // per room: how dark it is and how much of it is lit
     const roomLines = baked.zones.map((z, k) => {
@@ -1032,7 +1057,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
     notes.push(`light: baked into img/parallaxes/${name}.png, ambient [${baked.ambient.map(Math.round).join(",")}] (${Math.round(baked.ambientLevel * 100)}% of daylight)${baked.lights ? `, ${baked.lights} source(s) lighting ${Math.round(baked.litShare * 100)}% of the open area` : ""}${effects.length ? ", " + effects.join(", ") : ""}.${variable ? ` Strength follows variable #${variable} (0-255).` : ""}`);
     if (!lights.length && !windows.length && !spec.shafts && !spec.sun && !spec.dapple) warnings.push("light: no sources, so the map is only darkened evenly. Add \"lights\" or put \"light\" on lamp decorations.");
     else {
-      const review = lightReview(map, baked, tileset, { entry: Array.isArray(bp.entry) ? bp.entry : null, dark: spec.dark, exits: bp.exits, chosenDark: typeof spec.ambient === "string" && ["dark", "horror", "blackout", "derelict"].includes(spec.ambient), rooms: zones.length > 0 });
+      const review = lightReview(map, baked, tileset, { entry: Array.isArray(bp.entry) ? bp.entry : null, dark: spec.dark, exits: bp.exits, chosenDark: typeof spec.ambient === "string" && ["dark", "horror", "blackout"].includes(spec.ambient), rooms: zones.length > 0 });
       for (const w of review.warnings) warnings.push(w);
       for (const n of review.notes) notes.push(n);
     }
@@ -1604,7 +1629,7 @@ function emitterLight(l, ex, ey) {
   const moved = l.dx !== undefined || l.dy !== undefined;
   const lifted = l.lift !== undefined;
   return {
-    x: ex + (l.dx || 0), y: ey + (l.dy || 0), exact: true, radius: l.radius, color: l.color, intensity: l.intensity, glow: l.glow, cone: l.cone, strip: l.strip,
+    x: ex + (l.dx || 0), y: ey + (l.dy || 0), exact: true, radius: l.radius, color: l.color, intensity: l.intensity, glow: l.glow, cone: l.cone, strip: l.strip, squash: l.squash, rough: l.rough,
     // (a strip is the light itself: moved, its line of halo moves with it)
     lift: l.lift, hx: lifted || (l.strip !== undefined && moved) ? undefined : ex, hy: lifted || (l.strip !== undefined && moved) ? undefined : ey, auto: !moved && !lifted,
   };
