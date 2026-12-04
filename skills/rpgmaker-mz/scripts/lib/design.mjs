@@ -96,7 +96,20 @@ function expandRepeats(list, what) {
     let n = r.count !== undefined ? Math.round(r.count) : r.every > 0 ? Math.floor(span / r.every) + 1 : 0;
     if (!(n >= 2)) throw new RmmzError(`${label}: needs "every" (a step in tiles no longer than the distance of ${span}) or "count" of 2 or more.`);
     const { repeat, ...base } = item;
+    // A strip tile laid cell after cell with a light on it is one line of light, not a light
+    // per tile: the run gets a single strip as long as itself, on its middle tile.
+    const step = n > 1 ? span / (n - 1) : 0;
+    const lit = base.light && typeof base.light === "object" ? base.light : base.light === true ? {} : typeof base.light === "string" ? { color: base.light } : null;
+    const asStrip = lit && n >= 3 && step === 1 && (dx === 0 || dy === 0) && !lit.flicker && !lit.pulse && !lit.blink && !lit.cone && lit.aim === undefined && (lit.strip === undefined || lit.strip === 1 || lit.strip === true);
     for (let k = 0; k < n; k++) {
+      if (asStrip) {
+        const mid = Math.floor((n - 1) / 2), even = n % 2 === 0 ? 0.5 : 0;
+        const one = { ...base, x: item.x + Math.sign(dx) * k, y: item.y + Math.sign(dy) * k, ...(base.name && k ? { name: `${base.name}_${k + 1}` } : {}) };
+        if (k === mid) one.light = { ...lit, strip: dx !== 0 ? n : [0, n], dx: (lit.dx || 0) + (dx !== 0 ? even * Math.sign(dx) : 0), dy: (lit.dy || 0) + (dy !== 0 ? even * Math.sign(dy) : 0) };
+        else delete one.light;
+        out.push(one);
+        continue;
+      }
       // with "every" the step is exact and the row may stop short of "to"; with "count" the copies are spread evenly
       const t = r.count !== undefined ? k / (n - 1) : span ? (k * r.every) / span : 0;
       out.push({ ...base, x: item.x + Math.round(dx * t), y: item.y + Math.round(dy * t), ...(base.name && k ? { name: `${base.name}_${k + 1}` } : {}) });
@@ -129,6 +142,8 @@ function applyState(bp, name) {
       if (Array.isArray(value)) { out[key] = [...(out[key] || []), ...structuredClone(value)]; continue; }
       const gone = new Set();
       for (const [who, patch] of Object.entries(value)) {
+        // "add": [ ... ] beside the changes by name: new entries for this state
+        if (who === "add" && Array.isArray(patch)) { out[key] = [...(out[key] || []), ...structuredClone(patch)]; continue; }
         const hits = (out[key] || []).filter(e => e && (e.name === who || (key === "objects" && e.tile === who) || (key === "decor" && !e.name && (e.tile === who || e.sheet === who))));
         if (!hits.length) throw new RmmzError(`states.${name}.${key}: nothing in the plan is called "${who}" (${key === "objects" ? "objects are matched by tile name or name" : "by name"}).`);
         for (const e of hits) { if (patch === null) gone.add(e); else merge(e, structuredClone(patch)); }
@@ -447,13 +462,13 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
           light: { ...l, strip: wide, dx: (l.dx || 0) + off[0], dy: (l.dy || 0) + off[1], halo: l.lift !== undefined ? undefined : (l.halo ? [l.halo[0] + off[0], l.halo[1] + off[1]] : off) } });
       } else {
         const glass = /win|glass|pane/i.test(String(o.tile)) ? artLuminance(project, tileset, t) : 255;
-        const pane = l.pane ?? (glass < 190 ? 0.28 + 0.27 * (1 - glass / 190) : 0);
+        const pane = l.pane ?? (glass < 190 ? 0.4 + 0.4 * (1 - glass / 190) : 0);
         decorLights.push({ ...emitterLight({ ...l, strip: wide }, o.x + t.w / 2, o.y + t.h / 2), kind: String(o.tile), pane: pane === true ? 0.6 : Number(pane) || 0, paneBox: [o.x, o.y, t.w, t.h], paneMask: pane ? glassMask(project, tileset, t) : null });
       }
     }
     if (o.window) {
       const w = typeof o.window === "object" ? o.window : {};
-      decorWindows.push({ ...w, x: o.x, y: o.y + t.h - 1, width: w.width ?? t.w });
+      decorWindows.push({ ...w, x: o.x, y: o.y + t.h - 1, width: w.width ?? t.w, cells: [o.x, o.y, t.w, t.h] });
     }
     const wk = `obj.${t.id}.${z}`;
     if (!seenWarn.has(wk)) {
@@ -717,6 +732,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
       // A light that moves (a flame, a beacon, an alarm) is partly baked and partly live: the
       // baked pool stays, a glow on the event trembles, breathes or goes on and off over it.
       const live = l.flicker ? "flicker" : l.pulse ? "pulse" : l.blink ? "blink" : null;
+      if (!/<lit>/.test(ev.note || "")) ev.note = (ev.note ? ev.note + " " : "") + "<lit>";
       let bakedShare = 1;
       if (live) {
         const f = typeof l[live] === "object" ? l[live] : {};
@@ -865,6 +881,31 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
       }
       if (gaps.length >= 2) broken.push(`"${tile}" along ${dir === "h" ? "row" : "column"} ${key}: ${gaps.length} gaps, at ${gaps.slice(0, 4).join(", ")}${gaps.length > 4 ? ", ..." : ""}`);
     }
+    // the same fault inside the art: a line tile whose drawing stops short of its cell's edges
+    const dashed = [];
+    if (tileset) {
+      const seenTiles = new Set();
+      for (const [k, list] of lines) {
+        const [tile, dir] = k.split("|");
+        const at = [...new Set(list)].sort((a, b) => a - b);
+        let touching = 0;
+        for (let i = 1; i < at.length; i++) if (at[i] - at[i - 1] === 1) touching++;
+        if (touching < 4 || seenTiles.has(tile + dir)) continue;
+        seenTiles.add(tile + dir);
+        try {
+          const t = resolveTile(tile, tiles, "objects.tile");
+          const art = new TilesetArt(project, tileset), ts = art.size, cellImg = new Image(ts, ts);
+          art.draw(cellImg, t.id, 0, 0);
+          // how far the drawing reaches along the line, and whether it is a line at all (thin across it)
+          let lo = ts, hi = -1, thick = 0;
+          const across = new Uint8Array(ts);
+          for (let y = 0; y < ts; y++) for (let x = 0; x < ts; x++) if (cellImg.data[(y * ts + x) * 4 + 3] > 96) { const a = dir === "h" ? x : y, c = dir === "h" ? y : x; if (a < lo) lo = a; if (a > hi) hi = a; across[c] = 1; }
+          for (let c = 0; c < ts; c++) thick += across[c];
+          if (hi >= 0 && thick <= ts * 0.5 && (lo > ts * 0.08 || hi < ts * 0.92 - 1)) dashed.push(`"${tile}" (its drawing covers ${Math.round(((hi - lo + 1) / ts) * 100)}% of the cell ${dir === "h" ? "from left to right" : "from top to bottom"})`);
+        } catch { /* art that cannot be read is not judged */ }
+      }
+    }
+    if (dashed.length) warnings.push(`A line laid with a tile that does not reach the edges of its cell: ${dashed.slice(0, 3).join("; ")}. Laid cell after cell it draws a dashed line, not a continuous one. Pick a tile whose line runs edge to edge (look at three of them side by side in the catalog picture), or accept the dashes as the design.`);
     if (broken.length) warnings.push(`A line that stops and starts for no visible reason: ${broken.slice(0, 4).join("; ")}${broken.length > 4 ? "; ..." : ""}. A floor strip, a kerb or a rail is one continuous run (lay it with "repeat": { "to": [x, y], "every": 1 }), broken only where something crosses it: a doorway, a junction, a piece of furniture.`);
   }
   // ---- layout: a ceiling people can walk on, doors that open on bare ground ---------------
@@ -924,6 +965,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
     // floor): every cell of that tile is an emitter. The light is laid along the edge of
     // each patch and thinly inside it, so a river glows along its whole length.
     const emitCells = [];
+    for (const w of decorWindows) if (w.cells) for (let j = 0; j < w.cells[3]; j++) for (let i = 0; i < w.cells[2]; i++) emitCells.push([w.cells[0] + i, w.cells[1] + j, Math.min(1, 0.6 + 0.4 * (w.intensity ?? 1))]);
     (spec.glowing || []).forEach((g, gi) => {
       if (!g || g.tile === undefined) throw new RmmzError(`light.glowing[${gi}]: needs "tile" (a name from "tiles" or a tile id).`);
       const t = resolveTile(g.tile, tiles, `light.glowing[${gi}].tile`);

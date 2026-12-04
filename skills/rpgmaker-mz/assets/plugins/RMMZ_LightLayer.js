@@ -333,7 +333,7 @@
             for (const sprite of this._characterSprites || []) {
                 if (sprite.z !== 5) continue;
                 const ev = sprite._character && sprite._character.event ? sprite._character.event() : null;
-                sprite.tint = ev && ev.meta && ev.meta.light ? 0xffffff : hex;
+                sprite.tint = ev && ev.meta && (ev.meta.light || ev.meta.lit) ? 0xffffff : hex; // (an emitter keeps its own brightness)
             }
         }
         const picture = layer._glowPicture;

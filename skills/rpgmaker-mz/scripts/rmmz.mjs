@@ -473,7 +473,7 @@ commands.map = async (project, { pos, flags }) => {
           ({ clean, stats } = measure());
         }
         if (gA < 0.96) r.notes.push(`exposure: set from the picture. The ambient was lowered to ${gA.toFixed(2)} of the plan's, because over art this bright (snow, white tile) the plan's own level did not read as dark. To keep it as written: "exposure": false in "light".`);
-        if (gA > 1.04 || gG > 1.04) r.notes.push(`exposure: set from the picture. The ambient was raised ${gA.toFixed(2)} times and the added light ${gG.toFixed(2)} times, because over this art the plan's own levels came out too dark. To keep them as written, say "exposure": false in "light"; to fix these, "exposure": { "ambient": ${gA.toFixed(2)}, "glow": ${gG.toFixed(2)} }.`);
+        if (gA > 1.04 || gG > 1.04) r.notes.push(`exposure: set from the picture. ${[gA > 1.04 ? `the ambient was raised ${gA.toFixed(2)} times` : "", gG > 1.04 ? `the added light was raised ${gG.toFixed(2)} times` : ""].filter(Boolean).join(" and ").replace(/^t/, "T")}, because over this art the plan's own levels came out too dark. To keep them as written, say "exposure": false in "light"; to fix these, "exposure": { "ambient": ${gA.toFixed(2)}, "glow": ${gG.toFixed(2)} }.`);
       }
       if (stats) {
         tone = { ...stats, kind, line: toneLine(stats), warnings: toneReview(stats, kind) };

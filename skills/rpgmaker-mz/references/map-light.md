@@ -50,15 +50,16 @@ rmmz map build plan.json --render out.png
   part of a map has to stay readable, and the lamps are what make it feel like night.
   The presets are set at those levels:
 
-  | Where | Presets (brightest first) |
+  | Where | Presets, brightest first, with their level as a share of daylight |
   |---|---|
-  | Outdoors by day | `day`, `overcast`, `golden`, `sunset`, `forest` |
-  | Outdoors, fading light | `dusk`, `evening`, `blue_hour` |
-  | Outdoors at night | `moonlight` (few lamps), `night` (a lit street), `neon_night` (violet, for neon districts), `snow_night` |
-  | Interiors | `interior_day` (a room in daylight), `interior` (by day with the shutters closed), `clinic`, `tavern`, `candlelit`, `dim`, `interior_night` |
-  | Underground, water | `cave`, `cellar`, `underwater` |
-  | Ships, stations, labs | by room: `medbay`, `lab`, `quarters`, `bridge`, `hydroponics`, `engine_room`, `corridor`, `hangar`, `cryo`, `server_room`; states: `red_alert`, `derelict`; outside: `outpost_night` |
-| On purpose only | `dark`, `horror`: under 30% of daylight, and the build says so |
+  | Outdoors by day | `day` 100%, `overcast` 91%, `golden` 90%, `forest` 86%, `sunset` 81% |
+  | Outdoors, fading light | `dusk` 74%, `evening` 61%, `blue_hour` 61% |
+  | Outdoors at night | `moonlight` 54%, `snow_night` 53%, `night` 49%, `neon_night` 45%, `forest_night` 45%, `outpost_night` 36% |
+  | Interiors | `interior_day` 90%, `clinic` 71%, `interior` 68%, `dim` 54%, `tavern` 49%, `candlelit` 46%, `interior_night` 46% |
+  | Underground, water | `underwater` 54%, `cave` 47%, `cellar` 41% |
+  | Ships, stations, labs (by room) | `medbay` 83%, `lab` 79%, `quarters` 54%, `bridge` 50%, `cryo` 48%, `corridor` 46%, `hydroponics` 43%, `engine_room` 43%, `hangar` 43%, `server_room` 42% |
+  | Ships: states | `red_alert` 34%, `derelict` 31% |
+  | Dark on purpose | `dark` 31%, `horror` 28%, `blackout` 18% |
 
   A village with lit windows and fires, and a street of lamps, both take `night`;
   `moonlight` is for open country with next to no light of its own (on green ground it
@@ -280,18 +281,24 @@ three tiles long; `{ "length": 5, "angle": 30 }` any direction. `dx`/`dy` move t
 strip, line and pool together (half a tile to sit on art drawn at the tile's edge). An
 object two or more tiles wide is a strip of its own width by default (a screen, a
 sign, a tube), and so is one three or more tall with no `"lift"` (a wall tube); a tall
-object with `"lift"` is a lamp on a post and stays a point. `"strip": false` forces a point. A strip tile laid with `"repeat"` gets one light per tile, each
-`"strip": 1`, which join into one line (and a strip that ends within a tile of another one running across it is carried on to meet it, so a T or a corner has no dark notch); at the default intensity several of them burn
+object with `"lift"` is a lamp on a post and stays a point. `"strip": false` forces a point. A strip tile laid cell after cell with `"repeat": { "to": [x, y], "every": 1 }` and a
+`"light"` on it becomes **one strip of light as long as the run** (the build puts it on
+the middle tile), and a strip that ends within a tile of another one running across it is
+carried on to meet it, so a T or a corner has no dark notch. Check the tile first: its
+line must run from edge to edge of the cell, or the row is a dashed line (the build
+warns: "a tile that does not reach the edges of its cell"). To write a run by hand,
+lay the tiles with no light and give one of them `"strip": <length>` with `dx`/`dy`; at the default intensity several of them burn
 out, so use `"intensity": 0.7` and `"radius": 1-1.5`. A lit door frame is a strip on the
 lintel tile above the door, not a light on the door leaf. Its pool is a band and its halo a thin
 line. Strips are for sci-fi and modern places what lanterns are for a village: use a
 small `radius` (1.2-2) and let them run along the route.
 
-**Lights that move** (shown in the game only): `"flicker"` for flames, `"pulse"` for a
+**Lights that move** (in the still render each is shown fully on, as its own pool; the motion is in the game): `"flicker"` for flames, `"pulse"` for a
 slow breath over about three seconds (a reactor, a beacon, a rune, an idle console),
 `"blink"` for on and off about once a second (an alarm, a failing tube; all blinking
 lights on a map go together, as one alarm). Each takes `true` or
-`{ "strength", "radius" }`. They work on `decor` and on `objects` (for a tile, an event
+`{ "strength", "radius" }`: `strength` (0-1) is the share of the light that moves, the
+rest is baked and steady. They work on `decor` and on `objects` (for a tile, an event
 with no picture is added to carry the live part). How much of the light moves: a
 flame is nine tenths baked and only trembles; a pulsing light is about half live; a
 blinking one is almost all live, so when it is off its place is nearly dark. The live
@@ -350,7 +357,10 @@ a room ambient high enough to carry the rest (`lab` about 78% of daylight, `corr
 built as written. In a state, `rooms`, `objects`, `decor`, `events` and `doors` are changes
 by name (objects also by tile name, which changes every one of them; `null` removes
 the entry; a list adds entries), and everything else is merged over the plan. Give
-the state its own `new` name so it is its own map. Fixtures that are drawn lit (a tube
+the state its own `new` name so it is its own map. In a state, `"light": null` on an entry takes its light away, several decorations that
+share a name all take the change, and a key may both change entries by name and add new
+ones: `"decor": { "tube": { "light": null }, "add": [{ "name": "beacon", ... }] }` (a plain
+list only adds). Fixtures that are drawn lit (a tube
 tile with its glow painted in) still look lit when their light is off: for a state
 with dead lights, use a fixture that has an unlit frame, or cover it.
 

@@ -168,7 +168,12 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
   // the art has, while a veil tints everything alike and leaves the art's colours standing.
   const ambientHue = exposed(color(spec.ambient ?? "night", "ambient", AMBIENT));
   const gradeOn = spec.grade !== false && lum(ambientHue) < 0.62;
-  const neutral = c => { if (!gradeOn) return c; const g = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; return c.map(v => v + (g - v) * 0.45); };
+  const neutral = c => {
+    if (!gradeOn) return c;
+    const g = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2], mx = Math.max(...c, 1), sat = (mx - Math.min(...c)) / mx;
+    const mix = 0.45 * Math.max(0.25, Math.min(1, 1 - (sat - 0.3) / 0.25));
+    return c.map(v => v + (g - v) * mix);
+  };
   const ambient = neutral(ambientHue);
   const grid = lightGrid(map, block, spec.mass === false ? null : mass);
   const cell = (x, y) => (x < 0 || y < 0 || x >= map.width || y >= map.height ? 2 : grid[y * map.width + x]);
@@ -409,7 +414,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
           const m = L.paneMask, mx = Math.floor((((px + 0.5) / res - bx) / bw) * m.w), my = Math.floor((((py + 0.5) / res - by) / bh) * m.h);
           glassAt = mx >= 0 && my >= 0 && mx < m.w && my < m.h ? m.data[my * m.w + mx] : 0;
         }
-        const a = L.pane * 0.62 * smooth(ex) * smooth(ey) * Math.min(1.2, L.intensity) * dayLights * glassAt;
+        const a = L.pane * (L.paneMask ? 1.05 : 0.62) * smooth(ex) * smooth(ey) * Math.min(1.2, Math.max(0.7, L.intensity)) * dayLights * glassAt;
         const o = (py * W + px) * 3;
         for (let c = 0; c < 3; c++) { over[o + c] += (L.color[c] + (255 - L.color[c]) * 0.25) * a; emit[o + c] = Math.max(emit[o + c], 196 * Math.min(1, L.pane * 1.4) * smooth(ex) * smooth(ey) * glassAt); }
       }
@@ -692,7 +697,13 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
   // The dark has a colour. Multiplying by a blue leaves black black and green grass green;
   // a thin veil of the ambient's own hue over everything is what makes a night read as
   // blue, a cave as teal, a deck as violet, and keeps the deepest shadows off pure black.
-  const grade = spec.grade === false ? 0 : Math.max(0, Math.min(0.2, Number(spec.grade ?? (lum(ambient) < 0.62 ? 0.055 : 0))));
+  let artSat = 0;
+  if (albedo && albedo.length === map.width * map.height * 3) {
+    let n = 0;
+    for (let t = 0; t < map.width * map.height; t++) { if (grid[t] !== 0) continue; const mx = Math.max(albedo[t * 3], albedo[t * 3 + 1], albedo[t * 3 + 2], 1); artSat += (mx - Math.min(albedo[t * 3], albedo[t * 3 + 1], albedo[t * 3 + 2])) / mx; n++; }
+    artSat = n ? artSat / n : 0;
+  }
+  const grade = spec.grade === false ? 0 : Math.max(0, Math.min(0.2, Number(spec.grade ?? (lum(ambient) < 0.62 ? 0.055 + 0.04 * smooth((artSat - 0.3) / 0.25) : 0))));
   if (grade > 0) {
     const mx = Math.max(...ambientHue, 1), mn = Math.min(...ambientHue);
     // push the hue: what the veil adds is the ambient with its grey taken out
@@ -968,7 +979,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     for (const L of lights) {
       const hx = L.hx ?? L.x, hy = L.hy ?? L.y - L.lift;
       if (L.seg) { const n = Math.max(1, Math.ceil(Math.hypot(L.seg[0], L.seg[1]) * 2)); for (let j = -n; j <= n; j++) stamp(hx + (L.seg[0] * j) / n, hy + (L.seg[1] * j) / n, 1.0); }
-      else stamp(hx, hy, L.lift >= 1 || L.high || L.radius >= 6 ? Math.max(1.15, Math.min(4.2, L.radius * 0.55)) : 1.15);
+      else stamp(hx, hy, L.lift >= 1 || L.high || L.radius >= 6 ? Math.max(1.15, Math.min(4.2, L.radius * 0.55)) : 0.95);
       if (L.paneBox) stamp(L.paneBox[0] + L.paneBox[2] / 2, L.paneBox[1] + L.paneBox[3] / 2, 1.2 + Math.max(L.paneBox[2], L.paneBox[3]) / 2);
     }
   }
@@ -1013,7 +1024,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
           const green = smooth((a1 - Math.max(a0, a2) * 1.12) / (a1 * 0.25 + 1));           // ground that is green before anything else
           const warm = smooth((c0 - c1 * 1.08) / (c0 * 0.2 + 1)) * smooth((c1 - c2 * 1.05) / (c1 * 0.2 + 1)); // light that runs red, then green, then blue
           mis = green * warm;
-          white = Math.min(0.9, white + 0.75 * mis);
+          white = Math.min(0.9, white + 0.66 * mis); // (part way: fully white light turns a fire-lit lawn lime, none turns it acid yellow)
         }
       }
       const lit1 = c => (cov ? ((lit3[i * 3 + c] / amount) * (1 - white) + 255 * white) * LIT_LEVEL : 0);
@@ -1041,11 +1052,11 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       if (cov && grid[tileIndex] !== 2) {
         // the light's own colour, added: over a cool ambient a warm lamp is amber, not the
         // khaki that multiplying alone gives
-        const wash = cov * 0.09 * dayHere;
+        const wash = cov * (0.09 + (dayField ? 0.16 * (1 - smooth(dayField[i] / 0.3)) : 0)) * dayHere;
         // (on ground of another colour what is added is the light's brightness with little of
         // its hue: orange added to green is the acid yellow no lamp gives a lawn)
         const lg = (lit3[i * 3] + lit3[i * 3 + 1] + lit3[i * 3 + 2]) / (3 * amount);
-        const tint = c => { const v = lit3[i * 3 + c] / amount; return v + (lg - v) * mis; };
+        const tint = c => { const v = lit3[i * 3 + c] / amount; return v + (lg - v) * 0.88 * mis; };
         over[i * 3] += tint(0) * wash; over[i * 3 + 1] += tint(1) * wash; over[i * 3 + 2] += tint(2) * wash;
         hasOver = true;
       }
@@ -1055,7 +1066,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         // (eased in: a hard start would draw a ring where the bright heart begins)
         const extra = smooth((amount - 0.45) / 1.1) * 0.24 * dayHere;
         const lg = (lit3[i * 3] + lit3[i * 3 + 1] + lit3[i * 3 + 2]) / (3 * amount);
-        const tint = c => { const v = lit3[i * 3 + c] / amount; return v + (lg - v) * mis; };
+        const tint = c => { const v = lit3[i * 3 + c] / amount; return v + (lg - v) * 0.88 * mis; };
         over[i * 3] += tint(0) * extra; over[i * 3 + 1] += tint(1) * extra; over[i * 3 + 2] += tint(2) * extra;
         hasOver = true;
       }

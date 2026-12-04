@@ -705,6 +705,22 @@ export function renderMap(project, mapId, opts = {}) {
       const glow = (project.pendingImages && project.pendingImages.get(grel)) || (fs.existsSync(gfile) ? readPng(gfile) : null);
       if (glow) applyGlow(img, glow, { margin, width: map.width * size, height: map.height * size });
     }
+    for (const ev of map.events || []) {
+      const live = ev && /<light-live:\s*([^,>]+),([\d.]+),([\d.]+),([\d.]+),([\d.]+)>/.exec(ev.note || "");
+      if (!live) continue;
+      const tagL = /<light:[^>]*?,([\d.]+)>/.exec(ev.note || "");
+      const strength = tagL ? Math.min(1, Number(tagL[1])) : 0.5;
+      const rel = `img/parallaxes/${live[1]}.png`, lf = project.path("img", "parallaxes", live[1] + ".png");
+      const pic = (project.pendingImages && project.pendingImages.get(rel)) || (fs.existsSync(lf) ? readPng(lf) : null);
+      if (!pic) continue;
+      const x0 = Math.round(margin + Number(live[2]) * size), y0 = Math.round(margin + Number(live[3]) * size), w = Math.round(Number(live[4]) * size), h = Math.round(Number(live[5]) * size);
+      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        const dx = x0 + x, dy = y0 + y;
+        if (dx < 0 || dy < 0 || dx >= img.width || dy >= img.height) continue;
+        const s = (Math.min(pic.height - 1, Math.floor((y / h) * pic.height)) * pic.width + Math.min(pic.width - 1, Math.floor((x / w) * pic.width))) * 4, o = (dy * img.width + dx) * 4;
+        for (let c = 0; c < 3; c++) img.data[o + c] = Math.min(255, img.data[o + c] + pic.data[s + c] * strength);
+      }
+    }
   }
 
   if (opts.passability) {

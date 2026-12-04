@@ -223,7 +223,7 @@ open the wall).
 A building seen from the street, top to bottom:
 
 ```
-RRRRRRRR      roof: 2-4 rows of a roof kind (A4), with roof props (vents, tanks, antennas)
+RRRRRRRR      roof: 2-4 rows of a roof kind (A3 or A4, by the tileset: the stock Outside set keeps both roofs and wall faces on A3; tell them apart on the catalog picture), with roof props (vents, tanks, antennas)
 RRRRRRRR
 FFFFFFFF      facade: 2-3 rows of wall face (A3), with windows, signs, the door on the bottom row
 FFFFdFFF
@@ -358,6 +358,10 @@ rmmz map layers 12 --clear               back to tiles
   that moved; `rmmz map check` and a playtest walk are still what prove the collision.
 
 ## Light, night and weather
+
+**For lighting use the baked light of `map-light.md`.** This section is what remains
+without it: weather, and a quick tint for a map that will not get a `light` object. Do
+not combine a screen tint with baked light (the tint darkens the light too).
 
 Without a lighting plugin the engine lights everything evenly. Three tools fake mood:
 
