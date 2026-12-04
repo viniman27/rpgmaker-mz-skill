@@ -1,3 +1,4 @@
+import { engineAdvancedKeys, SYSTEM_ADVANCED_DEFAULTS } from "./validate.mjs";
 // Whole-project analyses: the map connection graph, plugin method conflicts,
 // readable diffs against git or a backup, corescript drift, and safe auto-fixes.
 
@@ -361,6 +362,16 @@ export function dataFileNames(project) {
  */
 export function autoFix(project) {
   const done = [];
+  // fields a newer engine reads and an older System.json lacks: the editor's defaults
+  try {
+    const sys = project.data("System");
+    const adv = (sys.advanced = sys.advanced || {});
+    let touched = false;
+    for (const key of engineAdvancedKeys(project)) {
+      if (!(key in adv) && key in SYSTEM_ADVANCED_DEFAULTS) { adv[key] = SYSTEM_ADVANCED_DEFAULTS[key]; touched = true; done.push(`System: advanced.${key} = ${SYSTEM_ADVANCED_DEFAULTS[key]} (the engine files read it, the data did not have it)`); }
+    }
+    if (touched) project.markDirty("System");
+  } catch { /* an unreadable System.json is validate's finding */ }
   for (const [kind, file] of Object.entries(DB_FILES)) {
     let table;
     try {

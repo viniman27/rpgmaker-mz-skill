@@ -202,6 +202,20 @@ export class AssetIndex {
 // Whole project
 // ---------------------------------------------------------------------------
 
+/** The editor's defaults for the System.json fields that newer engine versions added. */
+export const SYSTEM_ADVANCED_DEFAULTS = { windowOpacity: 192, picturesUpperLimit: 100, screenScale: 1 };
+
+/** Names of the `advanced` fields the project's own engine files read. */
+export function engineAdvancedKeys(project) {
+  const keys = new Set();
+  for (const f of ["rmmz_objects.js", "rmmz_managers.js", "rmmz_scenes.js", "rmmz_windows.js", "rmmz_sprites.js", "rmmz_core.js"]) {
+    let src;
+    try { src = fs.readFileSync(project.path("js", f), "utf8"); } catch { continue; }
+    for (const m of src.matchAll(/\$dataSystem\.advanced\.(\w+)/g)) keys.add(m[1]);
+  }
+  return [...keys];
+}
+
 export function validateProject(project, { plugins = true, assets = true } = {}) {
   const issues = [];
   const add = (level, code, message, site, extra) => issues.push({ level, code, message, site, ...extra });
@@ -216,6 +230,17 @@ export function validateProject(project, { plugins = true, assets = true } = {})
       add("error", "file-unreadable", e.message, `data/${name}.json`);
     }
   }
+  // ---- System.json older than the engine files ------------------------------
+  // A project whose data was made by an older editor than its js/ folder lacks fields
+  // the engine reads without a fallback, and stops at the title screen.
+  if (loaded.System) {
+    const adv = loaded.System.advanced || {};
+    for (const key of engineAdvancedKeys(project)) {
+      if (!(key in adv)) add("error", "system-field-missing", `System.json has no advanced.${key}, which this project's engine files read: the game stops with "Cannot read property ... of undefined" as soon as it is needed. The data is older than js/. \`rmmz fix\` adds the editor's default.`, "data/System.json");
+    }
+  }
+  if (!fs.existsSync(project.path("package.json"))) add("warning", "no-package-json", "There is no package.json in the project folder: NW.js (the editor's playtest, rmmz playtest, a desktop build) cannot start the game without it. `rmmz fix` writes the standard one.", "package.json");
+
   for (const name of [...Object.values(DB_FILES), "MapInfos"]) {
     const arr = loaded[name];
     if (arr === undefined) continue;

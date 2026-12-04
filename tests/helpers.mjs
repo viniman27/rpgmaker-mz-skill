@@ -111,6 +111,7 @@ export function makeProject(mutate) {
   w("js/plugins.js", stringifyPlugins(state.plugins));
   if (state.pluginSource) w("js/plugins/TestPlugin.js", state.pluginSource);
   w("game.rmmzproject", "RPGMZ 1.10.0");
+  w("package.json", JSON.stringify({ name: "rmmz-game", main: "index.html" }));
   for (const f of state.files) w(f, "x"); // content is irrelevant, but 0-byte assets are flagged
   return root;
 }

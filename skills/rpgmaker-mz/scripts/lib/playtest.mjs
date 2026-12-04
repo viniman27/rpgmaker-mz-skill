@@ -505,6 +505,7 @@ export class Session {
  * steps: { newGame, map: [id,x,y], tour, commonEvent, advance, wait, eval, screenshot, shotsDir }
  */
 export async function runPlaytest(project, opts = {}) {
+  if (!opts.browser && !fs.existsSync(project.path("package.json"))) throw new RmmzError("There is no package.json in the project folder, so NW.js cannot start the game. `rmmz fix` writes the standard one.");
   for (const rel of ["index.html", path.join("js", "main.js"), path.join("js", "rmmz_core.js")]) {
     if (!fs.existsSync(project.path(rel))) {
       throw new RmmzError(`Cannot playtest: ${rel.replace(/\\/g, "/")} is missing, so this folder is not a runnable MZ game (data-only copy, or an MV project).`);

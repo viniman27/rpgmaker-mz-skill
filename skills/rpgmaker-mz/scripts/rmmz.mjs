@@ -1190,6 +1190,13 @@ commands.fix = async (project, { flags }) => {
   const { autoFix } = await import("./lib/analysis.mjs");
   const done = autoFix(project);
   const res = done.length ? commit(project, { ...flags, json: true }) : { written: [] };
+  const manifest = project.path("package.json");
+  if (!fs.existsSync(manifest)) {
+    const sys = project.system, adv = sys.advanced || {};
+    if (!flags["dry-run"]) fs.writeFileSync(manifest, JSON.stringify({ name: "rmmz-game", main: "index.html", "chromium-args": "--force-color-profile=srgb", window: { title: sys.gameTitle || "", width: adv.screenWidth || 816, height: adv.screenHeight || 624, position: "center", icon: "icon/icon.png" } }, null, 4) + "\n");
+    done.push("package.json: written (NW.js needs it to start the game)");
+    res.written = [...(res.written || []), "package.json"];
+  }
   if (flags.json) return { fixed: done, ...res };
   for (const d of done) out("fixed: " + d);
   out(done.length ? `${done.length} repair(s)${flags["dry-run"] ? " would be made" : " made"} in ${res.written.join(", ")}. Run \`rmmz validate\` for what is left: everything else needs a decision.` : "Nothing to repair automatically. `rmmz validate` lists findings that need a decision.");
