@@ -989,7 +989,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
   // (by default only under an open night sky, or a warm low sun: a cave, a tavern or a ship
   // keeps the colours of its own lamps and materials)
   const openNight = typeof spec.ambient === "string" && ["night", "moonlight", "forest_night", "snow_night", "neon_night", "outpost_night", "blue_hour", "evening"].includes(spec.ambient);
-  const fade = spec.fade === false ? 0 : Math.max(0, Math.min(0.7, Number(spec.fade ?? (openNight ? 0.5 * smooth((0.66 - lum(ambient)) / 0.2) : 0))));
+  const fade = spec.fade === false ? 0 : Math.max(0, Math.min(0.85, Number(spec.fade ?? (openNight ? 0.68 * smooth((0.66 - lum(ambient)) / 0.2) : 0))));
   // per cell: what each channel of the ambient is multiplied by, and what the veil makes up
   let fadeM = null, fadeA = null;
   if (fade > 0 && albedo && albedo.length === map.width * map.height * 3) {
@@ -1063,7 +1063,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
           const green = smooth((a1 - Math.max(a0, a2) * 1.12) / (a1 * 0.25 + 1));           // ground that is green before anything else
           const warm = smooth((c0 - c1 * 1.08) / (c0 * 0.2 + 1)) * smooth((c1 - c2 * 1.05) / (c1 * 0.2 + 1)); // light that runs red, then green, then blue
           mis = green * warm;
-          white = Math.min(0.9, white + 0.2 * mis); // (a little: white light would turn a fire-lit lawn lime)
+          white = Math.min(0.9, white + 0.06 * mis); // (hardly: white light would turn a fire-lit lawn lime)
         }
       }
       const lit1 = c => (cov ? ((lit3[i * 3 + c] / amount) * (1 - white) + 255 * white) * LIT_LEVEL : 0);
@@ -1115,7 +1115,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         // (on ground of another colour what is added is the light's brightness with little of
         // its hue: orange added to green is the acid yellow no lamp gives a lawn)
         const lg = (lit3[i * 3] + lit3[i * 3 + 1] + lit3[i * 3 + 2]) / (3 * amount);
-        const tint = c => { const v = lit3[i * 3 + c] / amount; return v + (lg - v) * 0.9 * mis; };
+        const tint = c => { const v = lit3[i * 3 + c] / amount; return v + (lg - v) * 0.5 * mis; };
         over[i * 3] += tint(0) * wash; over[i * 3 + 1] += tint(1) * wash; over[i * 3 + 2] += tint(2) * wash;
         hasOver = true;
       }
@@ -1125,7 +1125,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         // (eased in: a hard start would draw a ring where the bright heart begins)
         const extra = smooth((amount - 0.45) / 1.1) * 0.24 * dayHere * (1 - 0.15 * mis);
         const lg = (lit3[i * 3] + lit3[i * 3 + 1] + lit3[i * 3 + 2]) / (3 * amount);
-        const tint = c => { const v = lit3[i * 3 + c] / amount; return v + (lg - v) * 0.9 * mis; };
+        const tint = c => { const v = lit3[i * 3 + c] / amount; return v + (lg - v) * 0.5 * mis; };
         over[i * 3] += tint(0) * extra; over[i * 3 + 1] += tint(1) * extra; over[i * 3 + 2] += tint(2) * extra;
         hasOver = true;
       }
