@@ -839,7 +839,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     const len = Math.max(0.3, Math.min(6, Number(s.length) || 1.4));
     sunDir = [ax, ay];
     const nightSun = lum(ambientHue) < 0.62;
-    castStrength = Math.max(0, Math.min(0.8, s.strength ?? (nightSun ? 0.14 : 0.42 + 0.2 * warmDay)));
+    castStrength = Math.max(0, Math.min(0.8, s.strength ?? (nightSun ? 0.14 : 0.42 + 0.26 * warmDay)));
     if (nightSun) castStrength = Math.min(castStrength, 0.2); // a moon shadow never competes with a lamp
     shine = Math.max(0, Math.min(0.4, s.shine ?? (nightSun ? 0.04 : 0.2)));
     shineColor = color(s.color ?? (warmDay > 0.5 ? [255, 208, 128] : [255, 230, 176]), "sun.color", PRESETS);
@@ -1019,7 +1019,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
   }
   // "gild": under a warm low sun (golden hour, sunset) what the sun touches is short of green
   // and blue and a little richer in red; what lies in shadow keeps its colour and its depth.
-  const gild = spec.sun && warmDay > 0 ? Math.max(0, Math.min(0.6, Number((spec.sun === true ? {} : spec.sun).gild ?? 0.34 * warmDay))) : 0;
+  const gild = spec.sun && warmDay > 0 ? Math.max(0, Math.min(0.6, Number((spec.sun === true ? {} : spec.sun).gild ?? 0.46 * warmDay))) : 0;
   // (read between cell centres, so there is no step or rim where two kinds of ground meet)
   const between = (arr, px, py, c) => {
     const gx = Math.max(0, Math.min(map.width - 1.001, (px + 0.5) / res - 0.5)), gy = Math.max(0, Math.min(map.height - 1.001, (py + 0.5) / res - 0.5));
@@ -1043,8 +1043,9 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     const kindHere = grid[Math.floor(py / res) * map.width + Math.floor(px / res)];
     const art = hiArt || (albedo && albedo.length === map.width * map.height * 3 ? albedo : null); // (by the highlights of the art: its brightest pixels are what burns first)
     const cur = art ? (between(art, px, py, c) * Math.min(255, level)) / 255 : 150;
-    const room = Math.max(1, 246 - cur); // (a little under white: at white the texture is gone)
-    return room * (1 - Math.exp(-(cur * Math.max(0, amount)) / room));
+    const room = Math.max(1, 240 - cur); // (a little under white: at white the texture is gone)
+    const a = Math.max(0, amount);
+    return room * (1 - Math.exp(-(cur * a * 0.72 + room * a * 0.3) / room));
   };
   const roomAt = (px, py, levels) => {
     if (!hiArt) return 1;
@@ -1181,7 +1182,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       }
       let warmGround = 0.5;
       if (cast && cast[i] > 0 && albLum) { const a0 = between(albedo, px, py, 0), a1 = between(albedo, px, py, 1), a2 = between(albedo, px, py, 2); warmGround = smooth((a0 - a1 + 10) / 40) * smooth((a0 - a2 - 12) / 55); }
-      if (cast && cast[i] > 0) { const c = castStrength * cast[i]; R *= 1 - c * (1 - 0.04 * warmGround); G *= 1 - c * (0.88 + 0.07 * warmGround); B *= 1 - c * (0.64 + 0.16 * warmGround); } // shade leans blue-violet, as open shade under a sky does
+      if (cast && cast[i] > 0) { const c = castStrength * cast[i]; R *= 1 - c * (1 - 0.1 * warmGround); G *= 1 - c * (0.88 + 0.05 * warmGround); B *= 1 - c * (0.64 + 0.28 * warmGround); } // shade leans blue-violet, as open shade under a sky does
       // Daylight has to be brighter than the art in the sun and darker in the shade, or the
       // map stays as flat as its tiles. The sunlit part gets a warm lift, a little uneven
       // (thin cloud, haze), and none of it falls in the cast shadows.
@@ -1193,7 +1194,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const add = shine * lit * (1 - 0.8 * pale);
         { const lv = [R, G, B]; for (let c = 0; c < 3; c++) over[i * 3 + c] += shoulder(px, py, c, lv[c], (shineColor[c] / 255) * add * 1.6); }
         // the shade is lit by the sky: a little blue-violet light, where the sun gives none
-        const sky = cast ? cast[i] * castStrength * (0.15 - 0.05 * warmGround) : 0;
+        const sky = cast ? cast[i] * castStrength * (0.15 - 0.09 * warmGround) : 0;
         if (sky > 0) { over[i * 3] += 96 * sky; over[i * 3 + 1] += 112 * sky; over[i * 3 + 2] += 255 * sky; }
         hasOver = true;
       }
