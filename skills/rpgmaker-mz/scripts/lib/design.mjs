@@ -438,7 +438,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
       // a sign, a screen, a lit shop window: the light starts at the middle of the object
       const l = typeof o.light === "object" ? o.light : { color: o.light === true ? "warm" : o.light };
       // a screen, a sign, a tube two or more tiles long is a line of light, not a point
-      const wide = l.strip === undefined && !l.cone && (t.w >= 2 || t.h >= 3) ? (t.w >= t.h ? [t.w - 1, 0] : [0, t.h - 1]) : l.strip;
+      const wide = l.strip === undefined && !l.cone && (t.w >= 2 || (t.h >= 3 && l.lift === undefined)) ? (t.w >= t.h ? [t.w - 1, 0] : [0, t.h - 1]) : l.strip;
       if (l.flicker || l.pulse || l.blink) {
         // the tile is baked and steady: the game needs an event to animate, so one with no picture stands on it
         const cx = o.x + t.w / 2, cy = o.y + t.h / 2, ix = Math.floor(cx), iy = Math.floor(cy);
@@ -932,7 +932,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
         emitCells.push([x, y, g.self ?? 0.9]);
         const edge = !is(x + 1, y) || !is(x - 1, y) || !is(x, y + 1) || !is(x, y - 1);
         if (!(edge ? (x + y) % every === 0 : x % (every + 1) === 0 && y % (every + 1) === 0)) continue;
-        lights.push({ x: x + 0.5, y: y + 0.5, exact: true, radius: g.radius ?? 3.6, color: g.color ?? "fire", intensity: g.intensity ?? 1, source: false, profile: g.profile ?? "lamp", rough: 0.2, squash: 1 });
+        lights.push({ x: x + 0.5, y: y + 0.5, exact: true, radius: g.radius ?? 4.4, color: g.color ?? "fire", intensity: g.intensity ?? 1.4, source: false, profile: g.profile ?? "lamp", rough: 0.2, squash: 1 });
         count++;
       }
       if (!count && !emitCells.length) throw new RmmzError(`light.glowing[${gi}]: no cell of the map has the tile "${g.tile}".`);
@@ -1099,7 +1099,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
     notes.push(`light: baked into img/parallaxes/${name}.png, ambient [${baked.ambient.map(Math.round).join(",")}] (${Math.round(baked.ambientLevel * 100)}% of daylight)${baked.lights ? `, ${baked.lights} source(s) lighting ${Math.round(baked.litShare * 100)}% of the open area` : ""}${effects.length ? ", " + effects.join(", ") : ""}.${variable ? ` Strength follows variable #${variable} (0-255).` : ""}`);
     if (!lights.length && !windows.length && !spec.shafts && !spec.sun && !spec.dapple) warnings.push("light: no sources, so the map is only darkened evenly. Add \"lights\" or put \"light\" on lamp decorations.");
     else {
-      const review = lightReview(map, baked, tileset, { entry: Array.isArray(bp.entry) ? bp.entry : null, dark: spec.dark, exits: bp.exits, chosenDark: typeof spec.ambient === "string" && ["dark", "horror", "blackout"].includes(spec.ambient), rooms: zones.length > 0 });
+      const review = lightReview(map, baked, tileset, { lowered: !!(spec.exposure && typeof spec.exposure === "object" && spec.exposure.ambient < 1), entry: Array.isArray(bp.entry) ? bp.entry : null, dark: spec.dark, exits: bp.exits, chosenDark: typeof spec.ambient === "string" && ["dark", "horror", "blackout"].includes(spec.ambient), rooms: zones.length > 0 });
       for (const w of review.warnings) warnings.push(w);
       for (const n of review.notes) notes.push(n);
     }
@@ -1565,14 +1565,14 @@ export function buildWorld(project, plan, { baseDir = "." } = {}) {
  * Returns { warnings, notes }; the notes say what was checked, so a pass is not silence.
  * A map in daylight gets neither.
  */
-function lightReview(map, baked, tileset, { entry = null, dark = null, exits: declared = null, chosenDark = false, rooms = false } = {}) {
+function lightReview(map, baked, tileset, { entry = null, dark = null, exits: declared = null, chosenDark = false, rooms = false, lowered = false } = {}) {
   const out = [], notes = [];
   const done = () => ({ warnings: out, notes });
   const level = baked.floorLevel ?? baked.ambientLevel; // the darkest floor, when rooms have their own ambient
   if (level >= 0.62) return done(); // daylight, dusk, a bright interior
   const W = map.width, H = map.height, T = baked.tileLight;
   const walk = (x, y) => x >= 0 && y >= 0 && x < W && y < H && baked.grid[y * W + x] === 0 && (!tileset || passableMask(map, tileset.flags, x, y) !== 0);
-  if (level < 0.33) {
+  if (level < 0.33 && !lowered) { // (lowered: the build itself brought the ambient down over very bright art)
     const text = `the darkest floor on this map is at ${Math.round(level * 100)}% of daylight`;
     if (chosenDark) notes.push(`light: ${text}, as its ambient asks. Under about 30% the unlit parts are hard to read on many screens: the carried light ("player") and the lit route have to do the work.`);
     else out.push(`light: ${text}. Under about 30% the unlit parts of a map stop being readable on many screens; night usually sits at 40-55% ("night", "moonlight"). If the dark is the point, say so with the ambient: "dark", "horror" or "blackout".`);

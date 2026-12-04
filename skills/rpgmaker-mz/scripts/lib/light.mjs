@@ -40,7 +40,7 @@ const AMBIENT = {
   dusk: [226, 180, 164], evening: [165, 150, 186], blue_hour: [140, 156, 210],
   moonlight: [116, 138, 194], night: [104, 124, 180], forest_night: [92, 116, 174], neon_night: [110, 112, 172],
   interior: [176, 172, 176], interior_day: [234, 228, 220], dim: [136, 136, 158], interior_night: [112, 116, 152], candlelit: [140, 114, 92], tavern: [150, 120, 96], clinic: [170, 184, 190],
-  cave: [100, 124, 142], cellar: [104, 104, 120], underwater: [84, 150, 168], snow_night: [150, 168, 208],
+  cave: [100, 124, 142], cellar: [104, 104, 120], underwater: [84, 150, 168], snow_night: [118, 136, 192],
   dark: [70, 76, 120], horror: [62, 70, 96], blackout: [40, 46, 64],
   // ships, stations, labs: each room's light says what the room is for
   bridge: [110, 127, 168], corridor: [106, 118, 146], engine_room: [140, 104, 84], medbay: [200, 214, 216], lab: [190, 204, 214],
@@ -337,7 +337,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         else if (L.profile === "post") fall *= 0.7 + 0.3 * smooth(q / 0.28) + 0.12 * smooth(1 - Math.abs(q - 0.45) / 0.3); // the head shades its own foot: a ring
         else if (L.profile === "fire") fall = f ** 1.4 * (0.34 + 0.66 * near);                         // a long uneven tail
         else if (L.profile === "spot") fall = smooth((1 - q) / 0.16) * (0.72 + 0.28 * (1 - q));        // even inside, a firm edge
-        else if (L.profile === "glow") fall = Math.exp(-((q * 1.9) ** 2)) * 0.95;                      // no heart at all: a crystal, a mushroom, a rune
+        else if (L.profile === "glow") fall = Math.exp(-((q * 1.5) ** 2)) * 0.96 * f;                      // no heart at all: a crystal, a mushroom, a rune
         else if (L.profile === "flood") fall = f * (0.55 + 0.45 * near);                               // wide and even
         const k = fall * L.intensity * shape * (seen / tried);
         // close to the source a coloured light is paler; its colour shows in the falloff
@@ -358,7 +358,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       }
       wsum[py * W + px] += k;
       const kk = Math.min(1, k);
-      if (L.sky > 1) { const a = 0.36 * (1 - Math.exp(-1.6 * k)); for (let c = 0; c < 3; c++) glow[o + c] += L.color[c] * a; hasGlow = true; skyW[py * W + px] += k; }
+      if (L.sky > 1) { const a = 0.26 * (1 - Math.exp(-1.6 * k)); for (let c = 0; c < 3; c++) glow[o + c] += L.color[c] * a; hasGlow = true; skyW[py * W + px] += k; }
       for (let c = 0; c < 3; c++) {
         const v = (L.color[c] + (255 - L.color[c]) * wm) * L.sky;
         acc[o + c] += v * k;
@@ -874,7 +874,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     const m = new Float32Array(W * H);
     let any = false;
     for (let ty = 0; ty < map.height; ty++) for (let tx = 0; tx < map.width; tx++) if (above(tx, ty)) { any = true; for (let j = 0; j < res; j++) m.fill(1, (ty * res + j) * W + tx * res, (ty * res + j) * W + (tx + 1) * res); }
-    if (any) aboveB = blur(m, W, H, 1, Math.max(1, Math.round(res / 5)), 1);
+    if (any) aboveB = blur(m, W, H, 1, Math.max(2, Math.round(res / 3)), 1);
   }
   // A room in daylight is brightest where the day comes in and falls off into its depth:
   // without that, every part of it away from a window patch is one value.
@@ -936,7 +936,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       // the ambient: a lit square at night is warm and a little under daylight, with the
       // night still in it at the rim. Piling light on top of the ambient made every pool a
       // patch of noon.
-      const amount = aboveB ? w1[i] * (1 - 0.6 * aboveB[i]) : w1[i];
+      const amount = aboveB ? w1[i] * (1 - 0.45 * aboveB[i]) : w1[i];
       const cov = amount > 0.002 ? 1 - Math.exp(-1.35 * amount) : 0;
       // On the multiplied picture a lamp is a warm white, not its full colour: the pure
       // colour would stain the map's own colours (orange over grass is brown). The hue
@@ -977,13 +977,14 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         if (near > 0) base = 1 - dStrength * near * smooth((0.52 - dNoise(px, py)) / 0.14);
       }
       if (dayVar && grid[Math.floor(py / res) * map.width + Math.floor(px / res)] === 0) base *= 1 - dayVar * smooth((noise((px + 0.5) / res / 12, (py + 0.5) / res / 12, 71) - 0.25) / 0.5);
-      if (dayField) base *= 0.78 + 0.22 * smooth(dayField[i] / 0.3);
+      if (dayField) base *= 0.86 + 0.14 * smooth(dayField[i] / 0.3);
+      if (albLum && shine > 0 && grid[Math.floor(py / res) * map.width + Math.floor(px / res)] !== 1) base *= 1 - 0.1 * smooth((albLum[Math.floor(py / res) * map.width + Math.floor(px / res)] - 190) / 55);
       // light adds to the ambient level; the brightest channel is kept at or under white so colour survives
       const tileIndex = Math.floor(py / res) * map.width + Math.floor(px / res);
       const amb = ambField ? [ambField[i * 3], ambField[i * 3 + 1], ambField[i * 3 + 2]] : ambient;
       const dim = grid[tileIndex] === 2 ? (massLevel ? massLevel[tileIndex] : ceilingLevel) : 1;
       // a pool does not stop where the paving gets darker: a little more of it there, a little less on the paler ground
-      const even = albLum && cov && grid[tileIndex] === 0 && albRef[tileIndex] ? Math.max(0.86, Math.min(1.28, (albRef[tileIndex] / albLum[tileIndex]) ** 0.35)) : 1;
+      const even = albLum && cov && grid[tileIndex] === 0 && albRef[tileIndex] ? Math.max(0.8, Math.min(1.7, (albRef[tileIndex] / albLum[tileIndex]) ** 0.5)) : 1;
       // in daylight a lamp may only add: it must not grey a bright room
       const floor = lum(amb) >= 0.62 ? 1 : 0;
       let R = Math.max(amb[0] * base * dim * floor, amb[0] * base * dim * (1 - cov) + Math.min(255, r * even) * cov), G = Math.max(amb[1] * base * dim * floor, amb[1] * base * dim * (1 - cov) + Math.min(255, g * even) * cov), B = Math.max(amb[2] * base * dim * floor, amb[2] * base * dim * (1 - cov) + Math.min(255, b * even) * cov);
@@ -1020,7 +1021,8 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         // brighter towards the side the sun is on, and none in the cast shadows
         const side = 0.5 - ((px / W - 0.5) * sunDir[0] + (py / H - 0.5) * sunDir[1]) * 0.5;
         const lit = (1 - (cast ? cast[i] : 0)) * (0.82 + 0.36 * side) * (0.92 + 0.16 * noise(px / res / 16, py / res / 16, 31)) * (dStrength ? base : 1);
-        const add = shine * lit;
+        const pale = albLum ? smooth((albLum[tileIndex] - 170) / 70) : 0;
+        const add = shine * lit * (1 - 0.8 * pale);
         over[i * 3] += shineColor[0] * add; over[i * 3 + 1] += shineColor[1] * add; over[i * 3 + 2] += shineColor[2] * add;
         // the shade is lit by the sky: a little blue-violet light, where the sun gives none
         const sky = cast ? cast[i] * castStrength * 0.16 : 0;

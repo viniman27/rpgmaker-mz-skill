@@ -455,14 +455,15 @@ commands.map = async (project, { pos, flags }) => {
           let a = 1, g = 1;
           if (kind === "dark") {
             if (stats.p50 < 0.25) a = Math.min(1.35, 0.29 / Math.max(0.05, stats.p50));
+            else if (stats.p50 > 0.42) a = Math.max(0.72, 0.36 / stats.p50);
             else if (stats.nearBlack > 0.14) a = 1.2;
             if (stats.p95 < 0.46) g = Math.min(1.5, 0.52 / Math.max(0.1, stats.p95));
           } else if (kind === "black") {
             if (stats.nearBlack > 0.6) a = 1.25;
             if (stats.p95 < 0.4) g = Math.min(1.5, 0.46 / Math.max(0.08, stats.p95));
           } else if (stats.p95 < 0.8 && bp.light.sun) g = Math.min(1.4, 0.86 / Math.max(0.3, stats.p95));
-          if (a < 1.04 && g < 1.04) break;
-          gA *= a; gG = Math.min(2, gG * g);
+          if (a < 1.04 && a > 0.96 && g < 1.04) break;
+          gA = Math.max(0.55, gA * a); gG = Math.min(2, gG * g);
           // never so far that the night becomes day: the lamps must stay brighter than the place
           const cap = Math.max(1, Math.min(1.9, 0.56 / Math.max(0.05, r.light.level0 ?? r.light.level)));
           if (gA > cap) { if (a > 1.04 && gA / a >= cap - 0.001 && g < 1.04) break; gA = cap; }
@@ -471,6 +472,7 @@ commands.map = async (project, { pos, flags }) => {
           r = design.buildBlueprint(project, again, { baseDir: path.dirname(file), state: flags.state || null });
           ({ clean, stats } = measure());
         }
+        if (gA < 0.96) r.notes.push(`exposure: set from the picture. The ambient was lowered to ${gA.toFixed(2)} of the plan's, because over art this bright (snow, white tile) the plan's own level did not read as dark. To keep it as written: "exposure": false in "light".`);
         if (gA > 1.04 || gG > 1.04) r.notes.push(`exposure: set from the picture. The ambient was raised ${gA.toFixed(2)} times and the added light ${gG.toFixed(2)} times, because over this art the plan's own levels came out too dark. To keep them as written, say "exposure": false in "light"; to fix these, "exposure": { "ambient": ${gA.toFixed(2)}, "glow": ${gG.toFixed(2)} }.`);
       }
       if (stats) {

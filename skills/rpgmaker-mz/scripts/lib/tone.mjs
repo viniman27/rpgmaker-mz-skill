@@ -46,6 +46,7 @@ export function toneStats(image, include = null) {
   const tone = low => {
     let R = 0, G = 0, Bl = 0, c = 0;
     for (let i = 0; i < n; i++) if (low ? lum[i] <= p25 : lum[i] >= p75) { R += rgb[i * 3]; G += rgb[i * 3 + 1]; Bl += rgb[i * 3 + 2]; c++; }
+    if (!c) return { hue: 0, saturation: 0 };
     R /= c; G /= c; Bl /= c;
     const mx = Math.max(R, G, Bl), mn = Math.min(R, G, Bl);
     let h = mx === mn ? 0 : mx === R ? ((G - Bl) / (mx - mn)) % 6 : mx === G ? (Bl - R) / (mx - mn) + 2 : (R - G) / (mx - mn) + 4;

@@ -537,7 +537,7 @@ not an object, so it cannot carry `"light"`; name its tile instead:
 cell of that tile (autotile: of that kind) keeps its own brightness instead of being
 darkened with the room, and light is laid along the edge of each patch and thinly
 inside it, so a river glows along its whole length and a pool by its shape. `color`
-(default `fire`), `radius` (3.6), `intensity` (1), `every` (2: a light on every second
+(default `fire`), `radius` (4.4), `intensity` (1.4), `every` (2: a light on every second
 edge cell), `self` (0.9: how bright the tile itself stays), `profile`. It is steady: for
 a pulse, add one or two `light.lights` with `"source": false, "pulse": true` at the
 heart of the largest pool. Do not ring such a patch with an impassable ground tile of
@@ -548,8 +548,9 @@ a neon line. `"light": { "color": "cyan", "radius": 1.6, "strip": 4 }` is a hori
 strip four tiles long in all, centred on the object; `"strip": [0, 3]` a vertical one
 three tiles long; `{ "length": 5, "angle": 30 }` any direction. `dx`/`dy` move the whole
 strip, line and pool together (half a tile to sit on art drawn at the tile's edge). An
-object two or more tiles wide is a strip of its own width by default: a screen, a
-sign, a tube. A strip tile laid with `"repeat"` gets one light per tile, each
+object two or more tiles wide is a strip of its own width by default (a screen, a
+sign, a tube), and so is one three or more tall with no `"lift"` (a wall tube); a tall
+object with `"lift"` is a lamp on a post and stays a point. `"strip": false` forces a point. A strip tile laid with `"repeat"` gets one light per tile, each
 `"strip": 1`, which join into one line (and a strip that ends within a tile of another one running across it is carried on to meet it, so a T or a corner has no dark notch); at the default intensity several of them burn
 out, so use `"intensity": 0.7` and `"radius": 1-1.5`. A lit door frame is a strip on the
 lintel tile above the door, not a light on the door leaf. Its pool is a band and its halo a thin
@@ -740,10 +741,18 @@ Which effects go where:
 | Ship, station, lab | `ambient` `dim` or `interior_night` tinted to the room (`[104,120,150]` cold, `[130,112,104]` engine room), strips along the route, screens, one accent colour per room; `blink` in `red` for an alarm state | warm lamps, `sun`, `dapple`, more than two accents |
 | Cave, ruin, cellar | `ambient` `cave`, torches with `flicker` on the main route only, shafts `at` each hole in the roof, `light.player` for the dark parts | `sun`, `dapple`, light in every passage |
 
+**Very bright or very dark art.** The same ambient gives a readable night over mid-toned
+art, a black screen over dark art and a pale overcast day over snow or white tile. The
+build measures its own picture and sets the exposure: it raises the ambient over dark
+art and lowers it over bright art until the middle of the picture sits where a dark map's
+should, and says so in a NOTE (`"exposure": false` keeps the plan's numbers). So on snow
+use `night` or `snow_night` and let it settle; do not chase the number by hand. By day
+on white art the build adds less sun and holds a little back, so snow and white stone keep their texture.
+
 **A room by day.** Give it `"ambient": "interior_day"`, `"window"` on each window and
 `"doorLight": true`. The build then does the rest: walls and ceilings sit a step under
 the floor; the room is brightest where the day comes in and falls off into its depth
-(about a fifth darker at the far side; `"depth": false` for none); lamps that are lit
+(about a seventh darker at the far side; `"depth": false` for none); lamps that are lit
 show at half strength (they have no sun to compete with, unlike a street lamp at
 noon); the doorway has no contact shadow. Window patches read best on a calm floor: on
 a busy pattern (a marble check) they break into blotches, so lay a plain floor or a
