@@ -38,7 +38,7 @@ const PRESETS = {
 const AMBIENT = {
   day: [255, 255, 255], overcast: [226, 232, 240], golden: [255, 226, 172], sunset: [255, 196, 156], forest: [205, 228, 190],
   dusk: [226, 180, 164], evening: [165, 150, 186], blue_hour: [140, 156, 210],
-  moonlight: [114, 138, 200], night: [100, 122, 188], forest_night: [90, 116, 180], neon_night: [110, 112, 172],
+  moonlight: [116, 138, 194], night: [104, 124, 180], forest_night: [92, 116, 174], neon_night: [110, 112, 172],
   interior: [176, 172, 176], dim: [136, 136, 158], interior_night: [112, 116, 152], candlelit: [140, 114, 92], tavern: [150, 120, 96], clinic: [170, 184, 190],
   cave: [100, 124, 142], cellar: [104, 104, 120], underwater: [84, 150, 168], snow_night: [150, 168, 208],
   dark: [70, 76, 120], horror: [62, 70, 96], blackout: [40, 46, 64],
@@ -47,7 +47,7 @@ const AMBIENT = {
   cryo: [92, 128, 150], hydroponics: [124, 104, 140], hangar: [112, 110, 108], quarters: [158, 136, 108], server_room: [90, 110, 144],
   red_alert: [132, 76, 70], derelict: [70, 80, 100], outpost_night: [78, 92, 138],
 };
-const GLOW_KNEE = 70, GLOW_MAX = 118; // the soft ceiling of the added picture
+const GLOW_MAX = 132; // the soft ceiling of the added picture
 const LIT_WHITE = 0.32; // how far a light's colour goes towards white on the multiplied picture
 const LIT_LEVEL = 0.8; // a fully lit spot, as a share of the map's own colours
 const SPOT1 = [[0, 0]];
@@ -807,8 +807,13 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         hasOver = true;
       }
       const k = (shade ? 1 - occ * Math.min(1, shade[i]) : 1) * (wide && grid[tileIndex] === 0 ? 1 - occ * 0.9 * smooth((wide[i] - 0.08) / 0.5) : 1);
-      R = Math.max(R * k, emit[i * 3]); G = Math.max(G * k, emit[i * 3 + 1]); B = Math.max(B * k, emit[i * 3 + 2]);
-      img.data[i * 4] = R; img.data[i * 4 + 1] = G; img.data[i * 4 + 2] = B; img.data[i * 4 + 3] = 255;
+      R *= k; G *= k; B *= k;
+      const e = emit[i * 3] / 196;
+      if (e > 0) { const w = smooth(e); R += (Math.max(R, 196) - R) * w; G += (Math.max(G, 196) - G) * w; B += (Math.max(B, 196) - B) * w; }
+      const dth = hash2(px, py, 78) - 0.5;
+      // (only where a value falls between two levels: flat areas keep their exact value)
+      const q = v => Math.max(0, Math.min(255, Math.abs(v - Math.round(v)) > 0.02 ? v + dth : v));
+      img.data[i * 4] = q(R); img.data[i * 4 + 1] = q(G); img.data[i * 4 + 2] = q(B); img.data[i * 4 + 3] = 255;
       const t = Math.floor(py / res) * map.width + Math.floor(px / res);
       tileLight[t] += cov / (res * res);
     }
@@ -821,8 +826,11 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       // Added light has a soft ceiling: past it, stacked shafts, halos and pools would
       // wipe out the map under them. The texture has to survive in the brightest spot.
       const m = Math.max(R, G, B);
-      if (m > GLOW_KNEE) { const k = (GLOW_KNEE + (GLOW_MAX - GLOW_KNEE) * (1 - Math.exp(-(m - GLOW_KNEE) / (GLOW_MAX - GLOW_KNEE)))) / m; R *= k; G *= k; B *= k; }
-      glowImage.data[i * 4] = R; glowImage.data[i * 4 + 1] = G; glowImage.data[i * 4 + 2] = B; glowImage.data[i * 4 + 3] = 255;
+      if (m > 0.5) { const k = (GLOW_MAX * (1 - Math.exp(-m / GLOW_MAX))) / m; R *= k; G *= k; B *= k; }
+      // (half a level of noise before rounding: a slow gradient in eight bits shows as rings)
+      const dth = hash2(i % W, (i / W) | 0, 77) - 0.5;
+      const q = v => (v < 0.02 || Math.abs(v - Math.round(v)) <= 0.02 ? v : Math.max(0, v + dth));
+      glowImage.data[i * 4] = q(R); glowImage.data[i * 4 + 1] = q(G); glowImage.data[i * 4 + 2] = q(B); glowImage.data[i * 4 + 3] = 255;
     }
   }
   const open = grid.reduce((n, v) => n + (v !== 2 ? 1 : 0), 0) * res * res;
