@@ -385,8 +385,12 @@ with `"intensity": 1.8` that is seen from far.
   each emitter's own light kept, so the head of a lamp post stays lit (a third picture,
   `light_mapNNN_upper.png`, and `<lightmap-upper:...>` in the map note). A lantern lights
   the grass and not the crown over it, and the static render shows the same. A window
-  that carries a `"light"` and whose glass is drawn dark gets its panes lit (`"pane": 0.38`;
-  0 for none, up to 1). `"layered": false` in `light` goes back to one picture over everything, with
+  that carries a `"light"` and whose glass is drawn dark gets its panes lit, the more the darker the glass is drawn (`"pane": 0.5` to set it;
+  0 for none, up to 1). A light that hangs high (`"lift"` of 1 or more, a radius of 6 or
+  more, or `"high": true`) also lights what else stands high near it: the crown beside
+  a tall street lamp, the heads of the pylons round a reactor core. The build warns when
+  two or more lights are too small and weak to show on the ground (radius 1.7 or less
+  with intensity 0.7 or less): the usual slip with crystals, pods and mushrooms. `"layered": false` in `light` goes back to one picture over everything, with
   those cells taking under half of the pool instead.
 - **Each kind of fixture spreads its light its own way** (`"profile"`). The build picks
   one from what the light is called, and the plan can say it:

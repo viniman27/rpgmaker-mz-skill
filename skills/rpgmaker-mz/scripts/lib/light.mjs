@@ -209,7 +209,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       // A pool on the ground is seen from above and in front: a circle of light reads as an
       // ellipse wider than it is deep ("squash"), and no real pool has a compass-drawn rim
       // ("rough": how far its edge wanders; more for a flame).
-      sky: l.sky ? 1.22 : 1,
+      sky: l.sky ? 1.22 : 1, high: !!l.high,
       pane: Math.max(0, Math.min(1, Number(l.pane) || 0)), paneBox: Array.isArray(l.paneBox) ? l.paneBox : null,
       // "profile": how this kind of fixture spreads its light (see PROFILES)
       profile: (() => { if (l.profile === undefined || l.profile === null) return null; if (!PROFILES.includes(l.profile)) throw new RmmzError(`lights[${i}].profile: one of ${PROFILES.join(", ")}.`); return l.profile; })(),
@@ -529,7 +529,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const o = (py * W + px) * 3;
         wsum[py * W + px] += k;
         skyW[py * W + px] += k * 0.6;
-        for (let c = 0; c < 3; c++) { acc[o + c] += w.color[c] * k; glow[o + c] += w.color[c] * k * 0.28; top[o + c] = Math.max(top[o + c], w.color[c] * Math.min(1, k)); }
+        for (let c = 0; c < 3; c++) { acc[o + c] += w.color[c] * k; glow[o + c] += w.color[c] * (dayRoom ? Math.min(1, k) * 0.4 : k * 0.28); top[o + c] = Math.max(top[o + c], w.color[c] * Math.min(1, k)); }
         hasGlow = true;
       }
     }
@@ -832,7 +832,8 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         }
         let wide = 1;
         if (h > 1) { if (crownAt(x - 1, y - 1)) wide++; if (crownAt(x + 1, y - 1)) wide++; }
-        reachOf[y * map.width + x] = Math.min(4.5, len * (0.28 + 0.34 * h));
+        // (a log or a low rock throws a short shadow, a tree a long one)
+        reachOf[y * map.width + x] = Math.min(4.5, len * (h === 1 ? 0.4 : 0.28 + 0.34 * h));
         thin[y * map.width + x] = h > 1 && wide === 1 ? 1 : 0;
       }
     }
@@ -957,7 +958,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     for (const L of lights) {
       const hx = L.hx ?? L.x, hy = L.hy ?? L.y - L.lift;
       if (L.seg) { const n = Math.max(1, Math.ceil(Math.hypot(L.seg[0], L.seg[1]) * 2)); for (let j = -n; j <= n; j++) stamp(hx + (L.seg[0] * j) / n, hy + (L.seg[1] * j) / n, 1.0); }
-      else stamp(hx, hy, 1.15);
+      else stamp(hx, hy, L.lift >= 1 || L.high || L.radius >= 6 ? Math.max(1.15, Math.min(4.2, L.radius * 0.55)) : 1.15);
       if (L.paneBox) stamp(L.paneBox[0] + L.paneBox[2] / 2, L.paneBox[1] + L.paneBox[3] / 2, 1.2 + Math.max(L.paneBox[2], L.paneBox[3]) / 2);
     }
   }

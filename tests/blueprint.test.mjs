@@ -902,6 +902,16 @@ test("light: the shape of a pool, sky light, reflections, solid ground", async (
     gp.light.glowing = [{ tile: "table" }, { tile: "nothing_like_it" }];
     fs.writeFileSync(path.join(root, "g.json"), JSON.stringify(gp));
     assert.match(rmmz(root, "map", "build", path.join(root, "g.json")).stderr, /tile name "nothing_like_it" is not defined/);
+    // lights too small and weak to show are named; a light that is only meant to glow is not
+    const wp = structuredClone(ROOMS);
+    wp.light = { ambient: "interior_night" };
+    wp.decor.push({ name: "shroom_a", x: 3, y: 12, tile: "lamp", through: true, light: { color: "cyan", radius: 1.4, intensity: 0.5 } });
+    wp.decor.push({ name: "shroom_b", x: 6, y: 12, tile: "lamp", through: true, light: { color: "cyan", radius: 1.4, intensity: 0.5 } });
+    fs.writeFileSync(path.join(root, "w.json"), JSON.stringify(wp));
+    assert.match(rmmz(root, "map", "build", path.join(root, "w.json")).stdout, /2 light\(s\) are too small and weak to show/);
+    for (const d of wp.decor) if (d.light && /shroom/.test(d.name)) d.light.glow = 0.8;
+    fs.writeFileSync(path.join(root, "w.json"), JSON.stringify(wp));
+    assert.doesNotMatch(rmmz(root, "map", "build", path.join(root, "w.json")).stdout, /too small and weak/);
     // the light knows the ground: an orange lamp on green ground is lit as green, not stained
     const n = map.width * map.height, green = new Float32Array(n * 3), grey = new Float32Array(n * 3);
     for (let t = 0; t < n; t++) { green.set([70, 150, 60], t * 3); grey.set([120, 120, 120], t * 3); }

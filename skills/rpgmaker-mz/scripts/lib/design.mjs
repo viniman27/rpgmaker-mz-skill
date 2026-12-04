@@ -446,7 +446,8 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
         carriers.push({ name: `${typeof o.tile === "string" ? o.tile : "object"}_light_${o.x}_${o.y}`, x: ix, y: iy, carrier: true, through: true, priority: "below", kind: String(o.tile),
           light: { ...l, strip: wide, dx: (l.dx || 0) + off[0], dy: (l.dy || 0) + off[1], halo: l.lift !== undefined ? undefined : (l.halo ? [l.halo[0] + off[0], l.halo[1] + off[1]] : off) } });
       } else {
-        const pane = l.pane ?? (/win|glass|pane/i.test(String(o.tile)) && artLuminance(project, tileset, t) < 130 ? 0.38 : 0);
+        const glass = /win|glass|pane/i.test(String(o.tile)) ? artLuminance(project, tileset, t) : 255;
+        const pane = l.pane ?? (glass < 190 ? 0.28 + 0.27 * (1 - glass / 190) : 0);
         decorLights.push({ ...emitterLight({ ...l, strip: wide }, o.x + t.w / 2, o.y + t.h / 2), kind: String(o.tile), pane: pane === true ? 0.6 : Number(pane) || 0, paneBox: [o.x, o.y, t.w, t.h] });
       }
     }
@@ -940,6 +941,10 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
       }
       if (!count && !emitCells.length) throw new RmmzError(`light.glowing[${gi}]: no cell of the map has the tile "${g.tile}".`);
     });
+    {
+      const faint = decorLights.filter(l => !l.strip && !l.cone && (Number(l.radius) || 4) <= 1.7 && (l.intensity ?? 1) <= 0.7 && (l.glow ?? 0.4) < 0.6);
+      if (faint.length >= 2) warnings.push(`light: ${faint.length} light(s) are too small and weak to show on the ground (radius 1.7 or less with intensity 0.7 or less: ${[...new Set(faint.map(l => l.kind))].slice(0, 4).join(", ")}). A crystal, a pod or a mushroom that is meant to light its surroundings needs about "radius": 2.5 and "intensity": 1; if it should only glow itself, say so with "glow": 0.8 and keep the pool small.`);
+    }
     const windows = [...(spec.windows || []), ...decorWindows];
     // "doorLight": daylight (or any light) coming in through the doors of the plan. A door
     // in the bottom wall throws it up into the room, a door in a side wall across it.
@@ -1726,7 +1731,7 @@ function emitterLight(l, ex, ey) {
   }
   if (profile === "screen" && l.cone === undefined) l = { ...l, cone: { angle: 90, spread: 170 } };
   return {
-    x: ex + (l.dx || 0), y: ey + (l.dy || 0), exact: true, radius: l.radius, color: l.color, intensity: l.intensity, glow: l.glow, cone: l.cone, strip: l.strip, squash: l.squash, rough: l.rough, profile,
+    x: ex + (l.dx || 0), y: ey + (l.dy || 0), exact: true, radius: l.radius, color: l.color, intensity: l.intensity, glow: l.glow, cone: l.cone, strip: l.strip, squash: l.squash, rough: l.rough, profile, high: l.high,
     // (a strip is the light itself: moved, its line of halo moves with it)
     lift: l.lift, hx: lifted || (l.strip !== undefined && moved) ? undefined : ex, hy: lifted || (l.strip !== undefined && moved) ? undefined : ey, auto: !moved && !lifted,
   };
