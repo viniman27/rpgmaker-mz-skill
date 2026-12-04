@@ -1005,11 +1005,13 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
     // marks where the trees are for the shade of a canopy (solid, or drawn above the player)
     const flagsOf = tileset ? tileset.flags : null;
     // the mean colour of the ground in each cell, from the tiles on the two ground layers
-    let albedo = null;
+    let albedo = null, albedoHi = null;
     if (tileset && spec.albedo !== false) {
       try {
         const art = new TilesetArt(project, tileset), ts = art.size, memo = new Map(), cellImg = new Image(ts, ts);
         albedo = new Float32Array(map.width * map.height * 3);
+        albedoHi = new Float32Array(map.width * map.height * 3);
+        const memoHi = new Map();
         for (let y = 0; y < map.height; y++) for (let x = 0; x < map.width; x++) {
           const a = getTile(map, x, y, 0), b = getTile(map, x, y, 1), key = a + "," + b;
           let c = memo.get(key);
@@ -1020,8 +1022,19 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
             for (let i = 0; i < ts * ts * 4; i += 4) { r += cellImg.data[i]; g += cellImg.data[i + 1]; bl += cellImg.data[i + 2]; }
             c = [r / (ts * ts), g / (ts * ts), bl / (ts * ts)];
             memo.set(key, c);
+            // (a histogram per channel: where the top 5% of the cell's pixels begin)
+            const hi = [0, 0, 0];
+            for (let ch = 0; ch < 3; ch++) {
+              const hist = new Uint32Array(256);
+              for (let i = ch; i < ts * ts * 4; i += 4) hist[cellImg.data[i]]++;
+              let left = ts * ts * 0.05, v = 255;
+              while (v > 0 && (left -= hist[v]) > 0) v--;
+              hi[ch] = v;
+            }
+            memoHi.set(key, hi);
           }
           albedo.set(c, (y * map.width + x) * 3);
+          albedoHi.set(memoHi.get(key), (y * map.width + x) * 3);
         }
         // Under a sun, a darker variant of the ground laid over it in blocks (tall grass, damp
         // earth) reads as a shadow nothing casts: its straight edge is the edge of a shade.
@@ -1049,7 +1062,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
           const dark = [...kinds.values()].filter(e => e.n >= 16);
           if (dark.length) warnings.push(`light: ${dark.reduce((n, e) => n + e.n, 0)} cell(s) of a darker variant of the ground (around (${dark[0].at[0]},${dark[0].at[1]})) lie in the open under a sun. Laid in blocks, a darker ground reads as a shadow that nothing casts. Keep it where something does cast (under the trees, against the north side of a wall), break it into small irregular patches, or use a variant of about the same brightness.`);
         }
-      } catch { albedo = null; }
+      } catch { albedo = null; albedoHi = null; }
     }
     const objectAt = (x, y, test) => inBounds(map, x, y) && [2, 3].some(z => { const id = getTile(map, x, y, z); return id && flagsOf && test(flagsOf[id] || 0); });
     const solid = (x, y) => objectAt(x, y, f => (f & 0x10) === 0 && (f & 0x0f) === 0x0f);
@@ -1112,7 +1125,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
     // a pool far from what emits it
     const adrift = decorLights.filter(l => l.hx !== undefined && l.strip === undefined && !l.pointHalo && Math.hypot(l.x - l.hx, l.y - l.hy) > 1.6);
     if (adrift.length) warnings.push(`light: ${adrift.length} light(s) have their pool more than a tile and a half from the thing that emits them (${adrift.slice(0, 5).map(l => `${l.kind} at (${Math.floor(l.hx)},${Math.floor(l.hy)})`).join(", ")}${adrift.length > 5 ? ", ..." : ""}). A pool on the ground with its lamp somewhere else reads as a light with no source. Leave "dx"/"dy" out for things on a wall (the light finds the foot of the wall by itself), and use "lift" only for a lamp on a pole.`);
-    const baked = bakeLight(map, { ...spec, lights, windows, zones, emitCells, ceilingDay: (bp.rooms || []).length && !spec.sun ? 0.7 : 1 }, { tileSize: project.system.tileSize || 48, solid, canopy, mass, above, albedo });
+    const baked = bakeLight(map, { ...spec, lights, windows, zones, emitCells, ceilingDay: (bp.rooms || []).length && !spec.sun ? 0.7 : 1 }, { tileSize: project.system.tileSize || 48, solid, canopy, mass, above, albedo, albedoHi });
     if (spec.shafts && typeof spec.shafts === "object" && spec.shafts.intensity > 0.4) warnings.push(`light.shafts.intensity ${spec.shafts.intensity}: over about 0.35 the patch where the beam lands burns out. A shaft is the faintest light on a map; to make the spot matter, clear other lamps away from it instead.`);
     const hot = lights.filter(l => l && l.intensity > 2.2).length;
     if (hot) warnings.push(`light: ${hot} light(s) with "intensity" over 2.2. Past about 1.8 a light only burns out the map under it; make it larger ("radius") or remove its neighbours instead.`);

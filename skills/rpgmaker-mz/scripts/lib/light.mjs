@@ -156,7 +156,7 @@ function blur(buf, W, H, ch, radius, passes) {
  * x, y are tile coordinates (a whole number is the centre of that tile).
  * Returns { image, glow (or null), lights, ambient, litShare, resolution }.
  */
-export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null, canopy = null, mass = null, above = null, albedo = null } = {}) {
+export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null, canopy = null, mass = null, above = null, albedo = null, albedoHi = null } = {}) {
   const big = map.width * map.height * (tileSize / LIGHT_SCALE) ** 2 > 2600000;
   const res = Math.max(4, Math.round(tileSize / (big ? LIGHT_SCALE * 2 : LIGHT_SCALE))); // pixels per tile in the baked pictures
   const W = map.width * res, H = map.height * res;
@@ -1035,7 +1035,13 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     return n > 4 && sat > 0.3 ? [v[0] / n, v[1] / n, v[2] / n, smooth((sat - 0.3) / 0.15)] : null;
   })();
   // how much of an addition a channel can still take over this cell's ground at this light level (0-1)
-  const roomFor = (px, py, c, level) => (albedo && albedo.length === map.width * map.height * 3 ? smooth((222 - (between(albedo, px, py, c) * Math.min(255, level)) / 255) / 80) : 1);
+  const hiArt = albedoHi && albedoHi.length === map.width * map.height * 3 ? albedoHi : albedo && albedo.length === map.width * map.height * 3 ? albedo : null;
+  const roomAt = (px, py, levels) => {
+    if (!hiArt) return 1;
+    let room = 1;
+    for (let c = 0; c < 3; c++) room = Math.min(room, smooth((244 - (between(hiArt, px, py, c) * Math.min(255, levels[c])) / 255) / 64));
+    return room;
+  };
   // how the full colour of the ambient differs from its neutralised form, per channel
   const hueBack = gradeOn && albedo && albedo.length === map.width * map.height * 3 ? [ambientHue[0] / Math.max(1, ambient[0]), ambientHue[1] / Math.max(1, ambient[1]), ambientHue[2] / Math.max(1, ambient[2])] : null;
   const img = new Image(W, H);
@@ -1117,7 +1123,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
           const g = gild * lit * (kindHere === 0 ? 1 : 0.45), was = amb; // (a copy below: "amb" may be the map's own ambient)
           amb = [was[0], was[1] * (1 - 0.3 * g), was[2] * (1 - 0.42 * g)];
           fadeAdd = fadeAdd || [0, 0, 0];
-          { fadeAdd[0] += was[0] * 0.13 * g * roomFor(px, py, 0, was[0]); fadeAdd[1] += was[1] * 0.07 * g * roomFor(px, py, 1, was[1]); } // (the brightness the hold takes away, given back warm)
+          { const room = roomAt(px, py, was); fadeAdd[0] += was[0] * 0.13 * g * room; fadeAdd[1] += was[1] * 0.07 * g * room; } // (the brightness the hold takes away, given back warm)
         }
       }
       if (hueBack) {
@@ -1175,7 +1181,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const lit = (1 - (cast ? cast[i] : 0)) * (0.82 + 0.36 * side) * (0.92 + 0.16 * noise(px / res / 16, py / res / 16, 31)) * (dStrength ? base : 1);
         const pale = albLum ? smooth((albLum[tileIndex] - 170) / 70) : 0;
         const add = shine * lit * (1 - 0.8 * pale);
-        for (let c = 0; c < 3; c++) over[i * 3 + c] += shineColor[c] * add * roomFor(px, py, c, c === 0 ? R : c === 1 ? G : B);
+        { const room = roomAt(px, py, [R, G, B]); for (let c = 0; c < 3; c++) over[i * 3 + c] += shineColor[c] * add * room; }
         // the shade is lit by the sky: a little blue-violet light, where the sun gives none
         const sky = cast ? cast[i] * castStrength * (0.15 - 0.05 * warmGround) : 0;
         if (sky > 0) { over[i * 3] += 96 * sky; over[i * 3 + 1] += 112 * sky; over[i * 3 + 2] += 255 * sky; }
