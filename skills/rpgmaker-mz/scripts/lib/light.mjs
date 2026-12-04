@@ -36,7 +36,7 @@ const PRESETS = {
 // Ambient: what the map is multiplied by where no light reaches. Night on film is about
 // two stops under day, not black: the unlit parts of a map must stay readable.
 const AMBIENT = {
-  day: [255, 255, 255], overcast: [226, 232, 240], golden: [255, 226, 172], sunset: [255, 196, 156], forest: [205, 228, 190],
+  day: [255, 255, 255], overcast: [226, 232, 240], golden: [255, 226, 172], sunset: [255, 196, 156], forest: [226, 236, 212],
   dusk: [226, 180, 164], evening: [165, 150, 186], blue_hour: [140, 156, 210],
   moonlight: [116, 138, 194], night: [104, 124, 180], forest_night: [92, 116, 174], neon_night: [110, 112, 172],
   interior: [176, 172, 176], interior_day: [234, 228, 220], dim: [136, 136, 158], interior_night: [112, 116, 152], candlelit: [140, 114, 92], tavern: [150, 120, 96], clinic: [170, 184, 190],
@@ -1036,6 +1036,15 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
   })();
   // how much of an addition a channel can still take over this cell's ground at this light level (0-1)
   const hiArt = albedoHi && albedoHi.length === map.width * map.height * 3 ? albedoHi : albedo && albedo.length === map.width * map.height * 3 ? albedo : null;
+  // what a channel gains from a share `amount` (0-1) of its room under white, over this cell's ground lit at `level`
+  const shoulder = (px, py, c, level, amount) => {
+    // (walls and roofs by their highlights: every cell of one plaster wall has the same ones, whatever
+    // windows or beams lower its mean, so the wall comes out one tone; ground by its mean)
+    const kindHere = grid[Math.floor(py / res) * map.width + Math.floor(px / res)];
+    const art = kindHere !== 0 && hiArt ? hiArt : albedo && albedo.length === map.width * map.height * 3 ? albedo : null;
+    const cur = art ? (between(art, px, py, c) * Math.min(255, level)) / 255 : 150;
+    return Math.max(0, 255 - cur) * Math.min(0.55, Math.max(0, amount));
+  };
   const roomAt = (px, py, levels) => {
     if (!hiArt) return 1;
     let room = 1;
@@ -1123,7 +1132,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
           const g = gild * lit * (kindHere === 0 ? 1 : 0.45), was = amb; // (a copy below: "amb" may be the map's own ambient)
           amb = [was[0], was[1] * (1 - 0.3 * g), was[2] * (1 - 0.42 * g)];
           fadeAdd = fadeAdd || [0, 0, 0];
-          { const room = roomAt(px, py, was); fadeAdd[0] += was[0] * 0.13 * g * room; fadeAdd[1] += was[1] * 0.07 * g * room; } // (the brightness the hold takes away, given back warm)
+          { fadeAdd[0] += shoulder(px, py, 0, was[0], 0.34 * g); fadeAdd[1] += shoulder(px, py, 1, was[1], 0.12 * g); } // (the brightness the hold takes away, given back warm)
         }
       }
       if (hueBack) {
@@ -1181,7 +1190,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const lit = (1 - (cast ? cast[i] : 0)) * (0.82 + 0.36 * side) * (0.92 + 0.16 * noise(px / res / 16, py / res / 16, 31)) * (dStrength ? base : 1);
         const pale = albLum ? smooth((albLum[tileIndex] - 170) / 70) : 0;
         const add = shine * lit * (1 - 0.8 * pale);
-        { const room = roomAt(px, py, [R, G, B]); for (let c = 0; c < 3; c++) over[i * 3 + c] += shineColor[c] * add * room; }
+        { const lv = [R, G, B]; for (let c = 0; c < 3; c++) over[i * 3 + c] += shoulder(px, py, c, lv[c], (shineColor[c] / 255) * add * 2.4); }
         // the shade is lit by the sky: a little blue-violet light, where the sun gives none
         const sky = cast ? cast[i] * castStrength * (0.15 - 0.05 * warmGround) : 0;
         if (sky > 0) { over[i * 3] += 96 * sky; over[i * 3 + 1] += 112 * sky; over[i * 3 + 2] += 255 * sky; }
