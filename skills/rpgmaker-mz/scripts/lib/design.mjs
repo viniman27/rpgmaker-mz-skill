@@ -448,7 +448,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
       } else {
         const glass = /win|glass|pane/i.test(String(o.tile)) ? artLuminance(project, tileset, t) : 255;
         const pane = l.pane ?? (glass < 190 ? 0.28 + 0.27 * (1 - glass / 190) : 0);
-        decorLights.push({ ...emitterLight({ ...l, strip: wide }, o.x + t.w / 2, o.y + t.h / 2), kind: String(o.tile), pane: pane === true ? 0.6 : Number(pane) || 0, paneBox: [o.x, o.y, t.w, t.h] });
+        decorLights.push({ ...emitterLight({ ...l, strip: wide }, o.x + t.w / 2, o.y + t.h / 2), kind: String(o.tile), pane: pane === true ? 0.6 : Number(pane) || 0, paneBox: [o.x, o.y, t.w, t.h], paneMask: pane ? glassMask(project, tileset, t) : null });
       }
     }
     if (o.window) {
@@ -1706,6 +1706,36 @@ function artLuminance(project, tileset, t) {
   } catch { /* art that cannot be read is treated as bright */ }
   artLumCache.set(key, value);
   return value;
+}
+
+/** Where an object tile's art is glass: its darker part (0-1 per pixel), so a lit pane leaves frame and bars as drawn. */
+const glassMaskCache = new Map();
+function glassMask(project, tileset, t) {
+  if (!tileset) return null;
+  const key = `${tileset.id}:${t.id}:${t.w}x${t.h}`;
+  if (glassMaskCache.has(key)) return glassMaskCache.get(key);
+  let mask = null;
+  try {
+    const art = new TilesetArt(project, tileset), ts = art.size, w = ts * t.w, h = ts * t.h, cell = new Image(w, h);
+    for (let j = 0; j < t.h; j++) for (let i = 0; i < t.w; i++) art.draw(cell, t.id + i + j * 8, i * ts, j * ts);
+    const lum = new Float32Array(w * h), seen = [];
+    for (let i = 0; i < w * h; i++) {
+      if (cell.data[i * 4 + 3] < 128) { lum[i] = -1; continue; }
+      lum[i] = 0.2126 * cell.data[i * 4] + 0.7152 * cell.data[i * 4 + 1] + 0.0722 * cell.data[i * 4 + 2];
+      seen.push(lum[i]);
+    }
+    if (seen.length > 16) {
+      seen.sort((a, b) => a - b);
+      const lo = seen[Math.floor(seen.length * 0.2)], hi = seen[Math.floor(seen.length * 0.8)];
+      // two tones (glass and frame): split between them; one tone: all of it is glass
+      const split = hi - lo > 28 ? (lo + hi) / 2 : hi + 20, soft = Math.max(10, (hi - lo) / 4);
+      const data = new Float32Array(w * h);
+      for (let i = 0; i < w * h; i++) data[i] = lum[i] < 0 ? 0 : Math.max(0, Math.min(1, (split - lum[i]) / soft + 0.5));
+      mask = { w, h, data };
+    }
+  } catch { /* unreadable art: the whole inset box is lit */ }
+  glassMaskCache.set(key, mask);
+  return mask;
 }
 
 function emitterLight(l, ex, ey) {

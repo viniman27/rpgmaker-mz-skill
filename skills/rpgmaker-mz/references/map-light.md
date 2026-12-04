@@ -386,7 +386,8 @@ with `"intensity": 1.8` that is seen from far.
   `light_mapNNN_upper.png`, and `<lightmap-upper:...>` in the map note). A lantern lights
   the grass and not the crown over it, and the static render shows the same. A window
   that carries a `"light"` and whose glass is drawn dark gets its panes lit, the more the darker the glass is drawn (`"pane": 0.5` to set it;
-  0 for none, up to 1). A light that hangs high (`"lift"` of 1 or more, a radius of 6 or
+  0 for none, up to 1). Only the glass is lit: the build reads the tile's own art and
+  leaves the frame and the bars of a grid as drawn. A light that hangs high (`"lift"` of 1 or more, a radius of 6 or
   more, or `"high": true`) also lights what else stands high near it: the crown beside
   a tall street lamp, the heads of the pylons round a reactor core. The build warns when
   two or more lights are too small and weak to show on the ground (radius 1.7 or less
@@ -493,9 +494,10 @@ on white art the build adds less sun and holds a little back, so snow and white 
 **A room by day.** Give it `"ambient": "interior_day"`, `"window"` on each window and
 `"doorLight": true`. The build then does the rest: walls and ceilings sit a step under
 the floor; the room is brightest where the day comes in and falls off into its depth
-(about a seventh darker at the far side; `"depth": false` for none); lamps that are lit
-show at half strength (they have no sun to compete with, unlike a street lamp at
-noon); the doorway has no contact shadow. Window patches read best on a calm floor: on
+(about a quarter darker where the day does not reach; `"depth": false` for none); lamps that
+are lit show at half strength beside a window and in full at the far end of the room,
+so a hall with no window is carried by its hearth and its lamps: light them; the doorway has no contact shadow. Sun through a window lies on the furniture in its way and leaves the floor behind it in
+shadow. Window patches read best on a calm floor: on
 a busy pattern (a marble check) they break into blotches, so lay a plain floor or a
 carpet where they fall. A dimmer side room takes `"ambient"` on its room (`candlelit`,
 `interior`). The tone line for such a map may say "dark map" when a dim room pulls its

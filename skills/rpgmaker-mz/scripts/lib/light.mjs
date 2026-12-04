@@ -210,7 +210,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       // ellipse wider than it is deep ("squash"), and no real pool has a compass-drawn rim
       // ("rough": how far its edge wanders; more for a flame).
       sky: l.sky ? 1.22 : 1, high: !!l.high,
-      pane: Math.max(0, Math.min(1, Number(l.pane) || 0)), paneBox: Array.isArray(l.paneBox) ? l.paneBox : null,
+      pane: Math.max(0, Math.min(1, Number(l.pane) || 0)), paneBox: Array.isArray(l.paneBox) ? l.paneBox : null, paneMask: l.paneMask || null,
       // "profile": how this kind of fixture spreads its light (see PROFILES)
       profile: (() => { if (l.profile === undefined || l.profile === null) return null; if (!PROFILES.includes(l.profile)) throw new RmmzError(`lights[${i}].profile: one of ${PROFILES.join(", ")}.`); return l.profile; })(),
       squash: Math.max(0.5, Math.min(1, Number(l.squash ?? (l.strip !== undefined && l.strip !== false ? 1 : 0.84)))),
@@ -399,12 +399,19 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     // a lit window: the glass itself takes the colour of the light inside
     if (L.pane > 0 && L.paneBox) {
       const [bx, by, bw, bh] = L.paneBox;
-      const x0p = Math.floor((bx + 0.24) * res), x1p = Math.ceil((bx + bw - 0.24) * res), y0p = Math.floor((by + 0.28) * res), y1p = Math.ceil((by + bh - 0.26) * res);
+      const inset = L.paneMask ? 0.08 : 0.24; // (with the glass read from the art, only a thin margin is needed)
+      const x0p = Math.floor((bx + inset) * res), x1p = Math.ceil((bx + bw - inset) * res), y0p = Math.floor((by + inset + 0.04) * res), y1p = Math.ceil((by + bh - inset - 0.02) * res);
       for (let py = Math.max(0, y0p); py < Math.min(H, y1p); py++) for (let px = Math.max(0, x0p); px < Math.min(W, x1p); px++) {
         const ex = (Math.min(px - x0p, x1p - 1 - px) + 1) / (res * 0.2), ey = (Math.min(py - y0p, y1p - 1 - py) + 1) / (res * 0.2);
-        const a = L.pane * 0.62 * smooth(ex) * smooth(ey) * Math.min(1.2, L.intensity) * dayLights;
+        // where the art has glass (its dark part): the bars of a grid and the frame are left as drawn
+        let glassAt = 1;
+        if (L.paneMask) {
+          const m = L.paneMask, mx = Math.floor((((px + 0.5) / res - bx) / bw) * m.w), my = Math.floor((((py + 0.5) / res - by) / bh) * m.h);
+          glassAt = mx >= 0 && my >= 0 && mx < m.w && my < m.h ? m.data[my * m.w + mx] : 0;
+        }
+        const a = L.pane * 0.62 * smooth(ex) * smooth(ey) * Math.min(1.2, L.intensity) * dayLights * glassAt;
         const o = (py * W + px) * 3;
-        for (let c = 0; c < 3; c++) { over[o + c] += (L.color[c] + (255 - L.color[c]) * 0.25) * a; emit[o + c] = Math.max(emit[o + c], 196 * Math.min(1, L.pane * 1.4) * smooth(ex) * smooth(ey)); }
+        for (let c = 0; c < 3; c++) { over[o + c] += (L.color[c] + (255 - L.color[c]) * 0.25) * a; emit[o + c] = Math.max(emit[o + c], 196 * Math.min(1, L.pane * 1.4) * smooth(ex) * smooth(ey) * glassAt); }
       }
       hasOver = true;
     }
@@ -515,17 +522,20 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const u = (across - w.skew * along - c0) / (w.width * (1 + 0.3 * t)) + 0.5;
         if (u < 0 || u > 1) continue;
         // nothing solid between the wall and this spot, along the beam
-        let clear = true;
+        let clear = true, behind = 1;
         const steps = Math.ceil(along * 2);
+        const ownX = Math.floor(tx), ownY = Math.floor(ty);
         for (let k = 1; k < steps && clear; k++) {
           const al = (along * k) / steps, ac = across - w.skew * (along - al);
-          const cx = vertical ? ac : foot + dx * al, cy = vertical ? foot + dy * al : ac;
-          if (cell(Math.floor(cx), Math.floor(cy)) !== 0) clear = false;
+          const cx = Math.floor(vertical ? ac : foot + dx * al), cy = Math.floor(vertical ? foot + dy * al : ac);
+          if (cell(cx, cy) !== 0) clear = false;
+          // a cupboard, a bed, a pillar in the beam: the patch lies on it, and the floor behind it is in its shadow
+          else if (solid && !(cx === ownX && cy === ownY) && solid(cx, cy)) behind = 0.4;
         }
         if (!clear) continue;
         // the edge of the patch softens with distance from the window
         const frame = smooth(Math.min(u, 1 - u) / (0.05 + 0.13 * t)) * smooth(t / 0.03) * smooth((1 - t) / 0.14);
-        const k = w.intensity * frame * bar(u * w.panes[0]) * bar(t * w.panes[1]) * (1 - 0.5 * t);
+        const k = w.intensity * frame * bar(u * w.panes[0]) * bar(t * w.panes[1]) * (1 - 0.5 * t) * behind;
         const o = (py * W + px) * 3;
         wsum[py * W + px] += k;
         skyW[py * W + px] += k * 0.6;
@@ -973,6 +983,8 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       // night still in it at the rim. Piling light on top of the ambient made every pool a
       // patch of noon.
       const amount = aboveB ? w1[i] * (1 - 0.45 * aboveB[i]) : w1[i];
+      // (in a room by day a lamp shows at half strength beside a window and in full at the far end)
+      const dayHere = dayField ? dayLights + (1 - dayLights) * (1 - smooth(dayField[i] / 0.3)) : dayLights;
       const cov = amount > 0.002 ? 1 - Math.exp(-1.35 * amount) : 0;
       // On the multiplied picture a lamp is a warm white, not its full colour: the pure
       // colour would stain the map's own colours (orange over grass is brown). The hue
@@ -1013,7 +1025,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         if (near > 0) base = 1 - dStrength * near * smooth((0.52 - dNoise(px, py)) / 0.14);
       }
       if (dayVar && grid[Math.floor(py / res) * map.width + Math.floor(px / res)] === 0) base *= 1 - dayVar * smooth((noise((px + 0.5) / res / 12, (py + 0.5) / res / 12, 71) - 0.25) / 0.5);
-      if (dayField) base *= 0.86 + 0.14 * smooth(dayField[i] / 0.3);
+      if (dayField) base *= 0.76 + 0.24 * smooth(dayField[i] / 0.3);
       if (albLum && shine > 0 && grid[Math.floor(py / res) * map.width + Math.floor(px / res)] !== 1) base *= 1 - 0.1 * smooth((albLum[Math.floor(py / res) * map.width + Math.floor(px / res)] - 190) / 55);
       // light adds to the ambient level; the brightest channel is kept at or under white so colour survives
       const tileIndex = Math.floor(py / res) * map.width + Math.floor(px / res);
@@ -1029,7 +1041,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       if (cov && grid[tileIndex] !== 2) {
         // the light's own colour, added: over a cool ambient a warm lamp is amber, not the
         // khaki that multiplying alone gives
-        const wash = cov * 0.09 * dayLights;
+        const wash = cov * 0.09 * dayHere;
         // (on ground of another colour what is added is the light's brightness with little of
         // its hue: orange added to green is the acid yellow no lamp gives a lawn)
         const lg = (lit3[i * 3] + lit3[i * 3 + 1] + lit3[i * 3 + 2]) / (3 * amount);
@@ -1041,7 +1053,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         // more light than the map's own art can show goes to the added picture: the
         // bright heart of a pool, sun on the floor, "intensity" above 1
         // (eased in: a hard start would draw a ring where the bright heart begins)
-        const extra = smooth((amount - 0.45) / 1.1) * 0.24 * dayLights;
+        const extra = smooth((amount - 0.45) / 1.1) * 0.24 * dayHere;
         const lg = (lit3[i * 3] + lit3[i * 3 + 1] + lit3[i * 3 + 2]) / (3 * amount);
         const tint = c => { const v = lit3[i * 3 + c] / amount; return v + (lg - v) * mis; };
         over[i * 3] += tint(0) * extra; over[i * 3 + 1] += tint(1) * extra; over[i * 3 + 2] += tint(2) * extra;
@@ -1051,7 +1063,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       if (m > 255) {
         R = (R * 255) / m; G = (G * 255) / m; B = (B * 255) / m;
       }
-      if (cast && cast[i] > 0) { const c = castStrength * cast[i]; R *= 1 - c; G *= 1 - c * 0.9; B *= 1 - c * 0.6; } // shade leans blue-violet, as open shade under a sky does
+      if (cast && cast[i] > 0) { const c = castStrength * cast[i]; R *= 1 - c; G *= 1 - c * 0.88; B *= 1 - c * 0.48; } // shade leans blue-violet, as open shade under a sky does
       // Daylight has to be brighter than the art in the sun and darker in the shade, or the
       // map stays as flat as its tiles. The sunlit part gets a warm lift, a little uneven
       // (thin cloud, haze), and none of it falls in the cast shadows.
@@ -1063,7 +1075,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const add = shine * lit * (1 - 0.8 * pale);
         over[i * 3] += shineColor[0] * add; over[i * 3 + 1] += shineColor[1] * add; over[i * 3 + 2] += shineColor[2] * add;
         // the shade is lit by the sky: a little blue-violet light, where the sun gives none
-        const sky = cast ? cast[i] * castStrength * 0.16 : 0;
+        const sky = cast ? cast[i] * castStrength * 0.2 : 0;
         if (sky > 0) { over[i * 3] += 96 * sky; over[i * 3 + 1] += 112 * sky; over[i * 3 + 2] += 255 * sky; }
         hasOver = true;
       }
