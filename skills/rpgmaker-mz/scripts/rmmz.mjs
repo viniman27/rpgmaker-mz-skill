@@ -462,7 +462,7 @@ commands.map = async (project, { pos, flags }) => {
             if (stats.p95 < 0.4) g = Math.min(1.5, 0.46 / Math.max(0.08, stats.p95));
           } else if (stats.p95 < 0.8 && bp.light.sun) g = Math.min(1.4, 0.86 / Math.max(0.3, stats.p95));
           if (a < 1.04 && g < 1.04) break;
-          gA *= a; gG *= g;
+          gA *= a; gG = Math.min(2, gG * g);
           // never so far that the night becomes day: the lamps must stay brighter than the place
           const cap = Math.max(1, Math.min(1.9, 0.56 / Math.max(0.05, r.light.level0 ?? r.light.level)));
           if (gA > cap) { if (a > 1.04 && gA / a >= cap - 0.001 && g < 1.04) break; gA = cap; }
