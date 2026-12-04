@@ -462,8 +462,8 @@ test("baked light: sources, walls that stop them, the picture and the map tag", 
     const px = (x, y) => baked.image.data[(Math.floor((y + 0.5) * baked.resolution) * baked.image.width + Math.floor((x + 0.5) * baked.resolution)) * 4];
     assert.ok(px(5, 12) > 200, "bright at the source");
     assert.ok(px(5, 9) > 60, "the wall face of the room takes light");
-    assert.equal(px(5, 7), 38, "the ceiling stays at the ambient level");
-    assert.equal(px(5, 4), 38, "the room behind the wall gets nothing");
+    assert.equal(px(5, 7), 70, "the ceiling stays at the ambient level");
+    assert.equal(px(5, 4), 70, "the room behind the wall gets nothing");
     assert.ok(px(8, 12) > px(1, 12) - 200 && px(8, 12) < px(5, 12), "falls off with distance");
     assert.throws(() => bakeLight(map, { ambient: "nope" }), /ambient/);
 
@@ -536,8 +536,8 @@ test("moving lights: flicker on a decoration and a light the player carries", ()
     const cli = rmmz(root, "map", "build", path.join(root, "lit.json"));
     assert.equal(cli.status, 0, cli.stderr + cli.stdout);
     const map = new Project(root).map(3);
-    assert.match(map.note, /<lightmap:light_map003> <lightmap-glow:light_map003_glow> <light-player:2\.5,#c8e1ff> <light-player-switch:2>/);
-    assert.match(map.events.find(e => e && e.name === "brazier").note, /<light:2\.2,#ff963c,flicker>/);
+    assert.match(map.note, /<lightmap:light_map003> <lightmap-glow:light_map003_glow> <light-player:2\.5,#d6e4ff> <light-player-switch:2>/);
+    assert.match(map.events.find(e => e && e.name === "brazier").note, /<light:2\.2,#ff8c30,flicker>/);
     bp.light.player = { radius: 0 };
     fs.writeFileSync(path.join(root, "lit.json"), JSON.stringify(bp));
     assert.notEqual(rmmz(root, "map", "build", path.join(root, "lit.json")).status, 0);
@@ -611,11 +611,11 @@ test("baked light: glow picture, window light, shafts, haze, canopy shadow, wall
     // wall shadow: the floor right under a wall is darker than the middle of the room
     const plain = bakeLight(map, { ambient: "interior" });
     assert.ok(at(plain.image, plain.resolution, 5.5, 10.1) < at(plain.image, plain.resolution, 5.5, 12.6));
-    assert.equal(at(bakeLight(map, { ambient: "interior", occlusion: 0 }).image, plain.resolution, 5.5, 10.1), 150);
+    assert.equal(at(bakeLight(map, { ambient: "interior", occlusion: 0 }).image, plain.resolution, 5.5, 10.1), 176);
     // window light lands on the floor under the window, not behind the wall
     const win = bakeLight(map, { ambient: "dark", occlusion: 0, windows: [{ x: 5, y: 9, width: 2, length: 3, skew: 0 }] });
     assert.ok(at(win.image, win.resolution, 5.75, 11.2) > 100, "lit patch below the window");
-    assert.equal(at(win.image, win.resolution, 5.75, 8.5), 38, "nothing above the window");
+    assert.ok(at(win.image, win.resolution, 5.75, 8.5) < 80, "nothing above the window");
     // shafts and haze only add to the glow picture; a canopy darkens patches of open ground
     // shafts are a few short beams that land at a spot, not bands across the map
     const sh = bakeLight(map, { ambient: "day", occlusion: 0, shafts: { at: [[5, 12]], angle: 90, intensity: 0.5 } });

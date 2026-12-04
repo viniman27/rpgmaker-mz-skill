@@ -715,7 +715,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
       throw new RmmzError(`light.windows[${i}] at (${w.x},${w.y}): no window is drawn on the wall there, so the light would come out of a bare wall. Place the window first (an object tile or a decoration; "window": {...} on the decoration adds its light), or say "source": false for an opening that is out of sight (a skylight).`);
     });
     const windows = [...(spec.windows || []), ...decorWindows];
-    for (const key of Object.keys(spec)) if (!["ambient", "lights", "windows", "sun", "shafts", "haze", "dapple", "occlusion", "vignette", "shimmer", "variable", "player"].includes(key)) throw new RmmzError(`light: unknown key "${key}". Known: ambient, lights, windows, sun, shafts, haze, dapple, occlusion, vignette, shimmer, variable, player.`);
+    for (const key of Object.keys(spec)) if (!["ambient", "lights", "windows", "sun", "shafts", "haze", "dapple", "occlusion", "bounce", "vignette", "shimmer", "variable", "player"].includes(key)) throw new RmmzError(`light: unknown key "${key}". Known: ambient, lights, windows, sun, shafts, haze, dapple, occlusion, bounce, vignette, shimmer, variable, player.`);
     const baked = bakeLight(map, { ...spec, lights, windows }, { tileSize: project.system.tileSize || 48 });
     const name = `light_map${String(mapId).padStart(3, "0")}`;
     project.pendingImages = project.pendingImages || new Map();
@@ -750,7 +750,7 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     lightInfo = { name, lights: baked.lights, litShare: baked.litShare, variable };
     notes.push(`light: ${baked.lights} source(s) baked into img/parallaxes/${name}.png, ambient [${baked.ambient.join(",")}]; ${Math.round(baked.litShare * 100)}% of the open area receives light.${variable ? ` Strength follows variable #${variable} (0-255).` : ""}`);
     if (!lights.length && !windows.length && !spec.shafts && !spec.sun && !spec.dapple) warnings.push("light: no sources, so the map is only darkened evenly. Add \"lights\" or put \"light\" on lamp decorations.");
-    else if (baked.litShare < 0.12 && Math.max(...baked.ambient) < 120) warnings.push(`light: only ${Math.round(baked.litShare * 100)}% of the open area is lit and the ambient level is low: most of the map will be near black. Add sources where people walk, or raise "ambient".`);
+    else for (const w of lightReview(map, baked, tileset)) warnings.push(w);
     if (bp.mood && bp.mood.tint) warnings.push("light and mood.tint both darken the map: the result is darker than either. Keep the light and drop the tint (weather can stay).");
     if (!project.plugins.some(p => p.name === LIGHT_PLUGIN && p.status)) warnings.push(`light: the game only shows the baked light with the helper plugin: rmmz plugin helper ${LIGHT_PLUGIN}. The static render shows it either way.`);
   }
@@ -1204,4 +1204,61 @@ export function buildWorld(project, plan, { baseDir = "." } = {}) {
     links: report,
     warnings,
   };
+}
+
+/**
+ * What a lighting artist would check on a dark map: is anything too dark to read, is
+ * there a long walk with no light, are the ways out lit, are there too many colours.
+ * Returns warnings; a map in daylight gets none.
+ */
+function lightReview(map, baked, tileset) {
+  const out = [];
+  const level = baked.ambientLevel;
+  if (level >= 0.62) return out; // daylight, dusk, a bright interior
+  const W = map.width, H = map.height, T = baked.tileLight;
+  const walk = (x, y) => x >= 0 && y >= 0 && x < W && y < H && baked.grid[y * W + x] === 0 && (!tileset || passableMask(map, tileset.flags, x, y) !== 0);
+  if (level < 0.3) out.push(`light: the ambient level is ${Math.round(level * 100)}% of daylight. Under about 30% the unlit parts of a map stop being readable on many screens; night usually sits at 45-55% ("night", "moonlight") and only horror goes this low on purpose.`);
+
+  // the longest walk away from any light
+  const LIT = 0.1;
+  const dist = new Int16Array(W * H).fill(-1);
+  const queue = [];
+  let walkable = 0;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (walk(x, y)) { walkable++; if (T[y * W + x] >= LIT) { dist[y * W + x] = 0; queue.push(x, y); } }
+  let far = 0, fx = 0, fy = 0, beyond = 0;
+  for (let i = 0; i < queue.length; i += 2) {
+    const x = queue[i], y = queue[i + 1], d = dist[y * W + x];
+    if (d > far) { far = d; fx = x; fy = y; }
+    if (d > 4) beyond++;
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy;
+      if (walk(nx, ny) && dist[ny * W + nx] < 0) { dist[ny * W + nx] = d + 1; queue.push(nx, ny); }
+    }
+  }
+  if (walkable && queue.length) {
+    const share = Math.round(baked.litShare * 100);
+    if (far >= 8) out.push(`light: the darkest stretch is around (${fx},${fy}), ${far} tiles of walking from the nearest light, and ${Math.round((beyond / walkable) * 100)}% of the walkable tiles are more than 4 tiles from any light. Pools that do not reach each other read as spots: put a lamp there, or space lamps at no more than 1.6 times their radius along the way people walk.`);
+    else if (baked.litShare < 0.3) out.push(`light: ${share}% of the open area is lit. A town at night reads well with roughly half of it lit, a dungeon with a third; add sources where people walk or raise "ambient".`);
+  }
+
+  // ways out that nothing lights
+  const exits = [];
+  for (const e of map.events) {
+    if (!e || !e.pages.some(p => p.list.some(c => c.code === 201))) continue;
+    const v = Math.max(...[[0, 0], [0, 1], [0, -1], [1, 0], [-1, 0]].map(([dx, dy]) => (e.x + dx >= 0 && e.y + dy >= 0 && e.x + dx < W && e.y + dy < H ? T[(e.y + dy) * W + e.x + dx] : 0)));
+    if (v < 0.08) exits.push(`"${e.name}" (${e.x},${e.y})`);
+  }
+  if (exits.length) out.push(`light: ${exits.length} way(s) out with no light on them: ${exits.slice(0, 5).join(", ")}${exits.length > 5 ? ", ..." : ""}. Players walk towards light: a door or exit that matters gets a lamp, a lit window or a sign; leave only the ones meant to be found dark.`);
+
+  // colour discipline
+  const hues = [];
+  for (const c of baked.colors) {
+    const mx = Math.max(...c), mn = Math.min(...c);
+    if (mx - mn < 60) continue; // near white: no hue of its own
+    let h = mx === c[0] ? ((c[1] - c[2]) / (mx - mn)) % 6 : mx === c[1] ? (c[2] - c[0]) / (mx - mn) + 2 : (c[0] - c[1]) / (mx - mn) + 4;
+    h = (h * 60 + 360) % 360;
+    if (!hues.some(k => Math.min(Math.abs(k - h), 360 - Math.abs(k - h)) < 38)) hues.push(h);
+  }
+  if (hues.length > 3) out.push(`light: ${hues.length} different light colours on one map. A place reads as a place with one dominant colour, one contrasting accent and at most a third for a single landmark; give the rest the dominant colour or a neutral ("warm", "cold").`);
+  return out;
 }

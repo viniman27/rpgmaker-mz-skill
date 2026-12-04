@@ -16,15 +16,31 @@ import { Image } from "./png.mjs";
 export const LIGHT_PLUGIN = "RMMZ_LightLayer";
 export const LIGHT_SCALE = 2; // the baked pictures have 1/2 of the map's resolution (1/4 for very large maps)
 
+// Light colours follow what emits them. The warm ones sit on the black-body curve:
+// a flame near 1900 K, a filament lamp near 2700-3000 K, a street lamp's sodium orange.
 const PRESETS = {
-  warm: [255, 214, 150], lamp: [255, 214, 150], neon_pink: [255, 90, 190], pink: [255, 90, 190], neon_blue: [90, 170, 255], blue: [90, 170, 255],
-  cyan: [90, 240, 255], green: [120, 255, 150], red: [255, 80, 70], fire: [255, 150, 60], white: [255, 255, 255], cold: [200, 225, 255], purple: [190, 110, 255], yellow: [255, 235, 120],
-  sun: [255, 236, 170], moon: [170, 200, 255], teal: [80, 220, 210], candle: [255, 180, 90],
+  // flames and filaments
+  candle: [255, 156, 60], fire: [255, 140, 48], torch: [255, 140, 48], lantern: [255, 170, 84],
+  warm: [255, 184, 112], lamp: [255, 184, 112], tungsten: [255, 184, 112], sodium: [255, 164, 66], halogen: [255, 214, 170],
+  // cold electric light
+  white: [255, 250, 244], cold: [214, 228, 255], fluorescent: [222, 240, 232], mercury: [196, 232, 226], led: [226, 236, 255], screen: [150, 190, 255],
+  // sky
+  sun: [255, 238, 200], golden_sun: [255, 206, 140], moon: [176, 204, 255],
+  // neon and signs: saturated at the edge of the pool, the core goes towards white by itself
+  neon_pink: [255, 84, 196], pink: [255, 84, 196], magenta: [236, 70, 220], purple: [176, 110, 255], neon_blue: [84, 150, 255], blue: [84, 150, 255],
+  cyan: [70, 226, 240], teal: [70, 214, 200], green: [120, 244, 150], lime: [200, 255, 80], red: [255, 76, 66], amber: [255, 176, 48], yellow: [255, 226, 110],
 };
+// Ambient: what the map is multiplied by where no light reaches. Night on film is about
+// two stops under day, not black: the unlit parts of a map must stay readable.
 const AMBIENT = {
-  day: [255, 255, 255], dusk: [190, 150, 150], evening: [150, 130, 160], night: [70, 76, 120], dark: [38, 40, 62], interior: [150, 150, 165], dim: [110, 110, 130], cellar: [60, 60, 78],
-  golden: [255, 232, 188], sunset: [255, 190, 150], forest: [205, 228, 190], moonlight: [92, 112, 170], underwater: [70, 140, 160], cave: [64, 74, 100], candlelit: [120, 96, 70],
+  day: [255, 255, 255], overcast: [226, 232, 240], golden: [255, 232, 188], sunset: [255, 196, 156], forest: [205, 228, 190],
+  dusk: [200, 170, 190], evening: [165, 150, 186], blue_hour: [140, 156, 210],
+  moonlight: [135, 158, 205], night: [120, 140, 191], neon_night: [118, 120, 176],
+  interior: [176, 172, 176], dim: [128, 128, 150], interior_night: [112, 116, 148], candlelit: [140, 114, 92], tavern: [150, 120, 96], clinic: [170, 184, 190],
+  cave: [98, 104, 124], cellar: [92, 92, 108], underwater: [84, 150, 168], snow_night: [150, 168, 208],
+  dark: [70, 76, 120], horror: [62, 70, 96],
 };
+const lum = c => (0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]) / 255;
 
 function color(value, what, table) {
   if (Array.isArray(value) && value.length >= 3 && value.every(n => Number.isFinite(n))) return value.slice(0, 3).map(n => Math.max(0, Math.min(255, n)));
@@ -120,6 +136,7 @@ function blur(buf, W, H, ch, radius, passes) {
  *   haze:    { color, strength, noise, scale, seed, everywhere },
  *   dapple:  { strength, scale, seed },
  *   occlusion: 0..1 (shadow where walls meet the floor; default 0.22, 0 turns it off)
+ *   bounce: 0..1 (light spreading softly past each pool; default 0.3, 0 turns it off)
  * }
  * x, y are tile coordinates (a whole number is the centre of that tile).
  * Returns { image, glow (or null), lights, ambient, litShare, resolution }.
@@ -133,6 +150,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null } = {}) {
   const cell = (x, y) => (x < 0 || y < 0 || x >= map.width || y >= map.height ? 2 : grid[y * map.width + x]);
   const acc = new Float32Array(W * H * 3);   // light added to the ambient level
   const glow = new Float32Array(W * H * 3);  // light added on top of the finished picture
+  const emit = new Float32Array(W * H * 3);  // floor for the multiplied picture on the emitters themselves
   let hasGlow = false;
 
   // ---- point lights -------------------------------------------------------------
@@ -183,10 +201,12 @@ export function bakeLight(map, spec, { tileSize = 48, block = null } = {}) {
         if (!ok) continue;
         const f = 1 - (d / L.radius) ** 2;
         const k = f * f * L.intensity * shape;
+        // close to the source a coloured light is nearly white; its colour shows in the falloff
+        const wm = 0.38 * (1 - smooth(d / (L.radius * 0.55)));
         const o = (py * W + px) * 3;
-        acc[o] += L.color[0] * k;
-        acc[o + 1] += L.color[1] * k;
-        acc[o + 2] += L.color[2] * k;
+        acc[o] += (L.color[0] + (255 - L.color[0]) * wm) * k;
+        acc[o + 1] += (L.color[1] + (255 - L.color[1]) * wm) * k;
+        acc[o + 2] += (L.color[2] + (255 - L.color[2]) * wm) * k;
       }
     }
     // the halo: what makes a lamp look lit instead of merely less dark
@@ -203,9 +223,14 @@ export function bakeLight(map, spec, { tileSize = 48, block = null } = {}) {
           const dist = Math.hypot((px + 0.5) / res - hx, (py + 0.5) / res - hy);
           if (dist >= hb) continue;
           const d = dist / hr;
-          const k = ((d < 1 ? (1 - d * d) ** 3 * 0.75 : 0) + (1 - (dist / hb) ** 2) ** 2 * 0.2) * L.glow * Math.min(1.2, L.intensity);
+          const core = d < 1 ? (1 - d * d) ** 3 : 0;
+          const k = (core * 0.75 + (1 - (dist / hb) ** 2) ** 2 * 0.2) * L.glow * Math.min(1.2, L.intensity);
           const o = (py * W + px) * 3;
-          glow[o] += L.color[0] * k; glow[o + 1] += L.color[1] * k; glow[o + 2] += L.color[2] * k;
+          for (let c = 0; c < 3; c++) {
+            glow[o + c] += (L.color[c] + (255 - L.color[c]) * 0.5 * core) * k;
+            // the emitter is not darkened by the night around it: its art keeps its colours
+            emit[o + c] = Math.max(emit[o + c], 255 * Math.min(1, core * 1.6 + (1 - (dist / hb) ** 2) * 0.35) * Math.min(1, L.glow * 2));
+          }
         }
       }
     }
@@ -371,7 +396,24 @@ export function bakeLight(map, spec, { tileSize = 48, block = null } = {}) {
   }
   // soften the hard edges the cell grid leaves
   const soft = Math.max(1, Math.round(res / 12));
-  const lit3 = blur(acc, W, H, 3, soft, 2);
+  let lit3 = blur(acc, W, H, 3, soft, 2);
+  // Light does not end at the rim of its pool: it bounces off the ground and the walls
+  // and lifts what is around it a little. Without this a dim patch next to a bright one
+  // looks darker than it is and the pools read as separate discs.
+  const bounce = Math.max(0, Math.min(1, spec.bounce ?? 0.3));
+  if (bounce > 0 && lights.length + windows.length > 0) {
+    const wide = blur(lit3, W, H, 3, Math.max(2, Math.round(res * 1.6)), 2);
+    const out = new Float32Array(lit3.length);
+    for (let py = 0; py < H; py++) {
+      const row = Math.floor(py / res) * map.width;
+      for (let px = 0; px < W; px++) {
+        const o = (py * W + px) * 3;
+        const open = grid[row + Math.floor(px / res)] !== 2;
+        for (let c = 0; c < 3; c++) out[o + c] = lit3[o + c] + (open ? wide[o + c] * bounce : 0);
+      }
+    }
+    lit3 = out;
+  }
   const glow3 = hasGlow ? blur(glow, W, H, 3, soft, 1) : null;
 
   const occ = Math.max(0, Math.min(0.8, spec.occlusion ?? 0.22));
@@ -424,6 +466,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null } = {}) {
   }
 
   const img = new Image(W, H);
+  const tileLight = new Float32Array(map.width * map.height); // light added per tile, 0..1 and over
   let lit = 0;
   for (let py = 0; py < H; py++) {
     for (let px = 0; px < W; px++) {
@@ -441,7 +484,10 @@ export function bakeLight(map, spec, { tileSize = 48, block = null } = {}) {
       if (m > 255) { R = (R * 255) / m; G = (G * 255) / m; B = (B * 255) / m; }
       if (cast && cast[i] > 0) { const c = castStrength * cast[i]; R *= 1 - c; G *= 1 - c * 0.95; B *= 1 - c * 0.82; } // shade leans blue
       const k = shade ? 1 - occ * Math.min(1, shade[i]) : 1;
-      img.data[i * 4] = R * k; img.data[i * 4 + 1] = G * k; img.data[i * 4 + 2] = B * k; img.data[i * 4 + 3] = 255;
+      R = Math.max(R * k, emit[i * 3]); G = Math.max(G * k, emit[i * 3 + 1]); B = Math.max(B * k, emit[i * 3 + 2]);
+      img.data[i * 4] = R; img.data[i * 4 + 1] = G; img.data[i * 4 + 2] = B; img.data[i * 4 + 3] = 255;
+      const t = Math.floor(py / res) * map.width + Math.floor(px / res);
+      tileLight[t] += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 / (res * res);
     }
   }
   let glowImage = null;
@@ -455,7 +501,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null } = {}) {
     }
   }
   const open = grid.reduce((n, v) => n + (v !== 2 ? 1 : 0), 0) * res * res;
-  return { image: img, glow: glowImage, lights: lights.length + windows.length, shafts: beamCount, ambient, litShare: open ? lit / open : 0, resolution: res };
+  return { image: img, glow: glowImage, lights: lights.length + windows.length, shafts: beamCount, tileLight, grid, ambientLevel: lum(ambient), colors: lights.map(l => l.color), ambient, litShare: open ? lit / open : 0, resolution: res };
 }
 
 function eachSample(target, light, margin, width, height, fn) {

@@ -260,16 +260,37 @@ rmmz plugin helper RMMZ_LightLayer      once per project (adds code to the game:
 rmmz map build plan.json --render out.png
 ```
 
-- **`ambient`** is how bright the map is where no light reaches: `day`, `dusk`, `evening`,
-  `night`, `dark`, `interior`, `dim`, `cellar`, or `[r, g, b]`. White changes nothing; a
-  bluish grey is night. This replaces `mood.tint`: use one or the other (weather stays
-  in `mood`).
+- **`ambient`** is what the map is multiplied by where no light reaches, by name or
+  `[r, g, b]`. White changes nothing. This replaces `mood.tint`: use one or the other
+  (weather stays in `mood`). **Night is not black.** Film shoots night about two stops
+  under day and old console RPGs darken their night palette to roughly half; the unlit
+  part of a map has to stay readable, and the lamps are what make it feel like night.
+  The presets are set at those levels:
+
+  | Where | Presets (brightest first) |
+  |---|---|
+  | Outdoors by day | `day`, `overcast`, `golden`, `sunset`, `forest` |
+  | Outdoors, fading light | `dusk`, `evening`, `blue_hour` |
+  | Outdoors at night | `moonlight` (few lamps), `night` (a lit street), `neon_night` (violet, for neon districts), `snow_night` |
+  | Interiors | `interior` (day), `clinic`, `tavern`, `candlelit`, `dim`, `interior_night` |
+  | Underground, water | `cave`, `cellar`, `underwater` |
+  | On purpose only | `dark`, `horror`: under 30% of daylight, and the build says so |
+
+  The fewer lamps a map has, the brighter its ambient must be: a forest with no lamp
+  takes `moonlight`, a market full of them can take `night`.
 - **Declare a light on the thing that emits it.** `"light"` on an `objects` entry or a
   decoration makes that lamp, sign, screen, lit shop window or fire the source: the
   light starts at its middle and cannot drift away from it. Keys: `radius` in tiles
-  (default 4), `color` (`warm`, `fire`, `white`, `cold`, `pink`, `blue`, `cyan`, `green`,
-  `red`, `purple`, `yellow`, or `[r, g, b]`), `intensity` (default 1), `dx`/`dy` to move
-  the lit spot (a shop window lights the pavement in front of it: `"dy": 1`).
+  (default 4), `color` (below, or `[r, g, b]`), `intensity` (default 1), `dx`/`dy` to
+  move the lit spot (a shop window lights the pavement in front of it: `"dy": 1`).
+- **Colour follows the emitter.** Name the light after what it is and the colour is
+  right: `candle`, `fire`/`torch`, `lantern`, `warm`/`lamp`/`tungsten` (a filament bulb),
+  `sodium` (the orange street lamp), `halogen`; `white`, `cold`, `fluorescent`, `mercury`
+  (greenish street lamp), `led`, `screen`; `sun`, `golden_sun`, `moon`; neon and signs
+  `pink`, `magenta`, `purple`, `blue`, `cyan`, `teal`, `green`, `lime`, `red`, `amber`,
+  `yellow`. Near its source a coloured light goes towards white by itself and shows its
+  colour in the falloff, as real lamps and neon do. Typical radius: candle 1.5 tiles,
+  torch or lantern 2.5-3, room lamp 4, street lamp 5-6.
 - Each light has two parts: the **pool** on the ground and walls, and a small **halo** on
   the emitter itself (`"glow"`, 0 to 1, default 0.4), which is what makes a lamp look
   lit instead of the floor merely less dark. For a lamp on a pole they are in different
@@ -294,8 +315,30 @@ rmmz map build plan.json --render out.png
   and has no emitter. Never the other way round. Put light where people walk and where the eye should go (doors, counters,
   the landmark); leave corners and back alleys dark on purpose. The build reports what
   share of the open area is lit and warns when a dark map is almost entirely unlit.
-- Colour is mood: one dominant colour per area with one accent reads as a place; six
-  colours at equal strength read as noise.
+- **Colour scheme: one dominant, one accent, one landmark.** Pick the dominant colour
+  of the map's light from what most of its emitters are (sodium street lamps, warm shop
+  windows, cold fluorescent tubes), give it to all of them, and take an accent from the
+  other side of the colour wheel for a few sources: warm lamps with cyan screens and
+  signs, cold tubes with one amber lamp, blue moonlight with fire. A third colour is
+  for a single landmark (the one pink sign). The ambient already supplies the opposite
+  temperature: lamps look warm because the night around them is blue. Four or more
+  hues at equal strength read as noise, and the build warns about it.
+- **Distribution: nodes first, then the way between them.** Light, in this order: (1)
+  the ways in and out and the doors that matter, because players walk towards light;
+  (2) the place the eye should go, with the strongest light of the screen, about three
+  to five times the level around it; (3) the route between those, with pools that
+  reach each other: lamps no further apart than 1.6 times their radius, which is 8 to
+  10 tiles for street lamps; two weak lamps do more than one strong one; (4) only then
+  the accents. A pair of lamps either side of a door or a statue frames it. Corners,
+  dead ends and back alleys stay dark on purpose: darkness says "not this way".
+- Each pool also lifts its surroundings a little (`"bounce"`, default 0.3; 0 for hard
+  pools on a stage or in a horror cellar), so neighbouring pools join instead of
+  reading as separate discs.
+- **The build reviews a dark map** and warns about: an ambient under 30% of daylight;
+  the longest walk away from any light, with its coordinates; ways out with no light on
+  them; too little of the open area lit (about half for a town at night, a third for a
+  dungeon); more than three light colours. Treat each warning as a note from a
+  lighting artist: fix it or know why not.
 - The picture is saved as `img/parallaxes/light_mapNNN.png` and named in the map's note
   (`<lightmap:...>`). It is rebuilt on every build, and `rmmz map render` applies it, so
   the static render shows the lighting; the in-game picture confirms it.
@@ -342,9 +385,6 @@ baked into the two pictures (one multiplied, one added) and cost nothing at run 
 | `occlusion` | A soft shadow where walls meet the floor (default 0.22; 0 turns it off) | Leave it on: it is what seats walls on the ground |
 | `vignette` | Darker screen edges in game (0.2-0.4) | Interiors, caves, horror. Not shown in the static render or whole-map pictures |
 | `shimmer` | The added picture breathes slowly (on by default with shafts or haze; `false` to stop it) | |
-
-More ambient levels for these: `golden`, `sunset`, `forest`, `moonlight`, `underwater`,
-`cave`, `candlelit`; more colours: `sun`, `moon`, `teal`, `candle`.
 
 What makes the difference, in order: (1) an ambient colour that is a decision, not grey
 (golden afternoon, teal cave, blue night); (2) every light on its emitter, with two or
