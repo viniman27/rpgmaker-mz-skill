@@ -343,9 +343,9 @@ rmmz map build plan.json --render out.png
   the wall by itself.
 - **A lit window on a facade** (a house at night) is a light on the window object:
   `{ "tile": "window", "x": 12, "y": 6, "light": { "color": "warm", "radius": 2.5, "glow": 0.5 } }`.
-  The pane glows, the wall round it is lit, and a soft, weaker patch lies on the ground
-  at the foot of the wall when the window is within two rows of it; an upstairs
-  window lights its wall only. Do not move such a light down with `dy`: a full pool on
+  The pane glows, and its light runs down the wall and out onto the ground at its foot
+  in one piece, weaker the higher the window is; more than three rows up, it lights its
+  wall only. The same holds for a lamp, a sign or a screen on a wall. Do not move such a light down with `dy`: a full pool on
   the ground rows below a window is the "light with no source" the build warns about. (`"window"`, below,
   is the opposite case: outside light falling into a room.)
 - **Colour follows the emitter.** Name the light after what it is and the colour is
@@ -392,6 +392,12 @@ rmmz map build plan.json --render out.png
   emit any, is the most common lighting mistake. To feature such an object, put a
   lamp beside it. For light that really comes from out of sight (through a doorway,
   from a skylight) say `"source": false`: the pool stays, without a halo.
+- **Depth is built in**: ceilings and the mass between rooms sit under the ambient,
+  the floor is a little darker near walls and in corners over a tile or two, and each
+  wall has a thin contact shadow at its foot (`occlusion`, default 0.22, scales both).
+  The editor-style automatic wall shadows are left out of a map with `light`
+  (`"shadows": true` brings them back): they fall to the right of every wall whatever
+  the light, and read as a second, wrong shadow.
 - **Walls stop light.** Ceilings and roofs stay at the ambient level, wall faces take
   light and stop it, so a lamp lights its own room and not the next one, and a street
   lamp lights the facade but not the roof. A source placed on a wall face (a wall lamp,
@@ -642,13 +648,15 @@ baked into the two pictures (one multiplied, one added) and cost nothing at run 
 | Key | What it draws | Use it for |
 |---|---|---|
 | `"window"` on an object or decoration | The shape of that window thrown on the floor in front of it, with the bars of its panes: as wide as the window, starting at the foot of its wall, its edge softer the further it reaches. `length` how far (default 3), `skew` how much it leans sideways per tile of length (default 0.5, to the right; negative to the left; 0 straight), `panes` `[columns, rows]` to match the window's art, `color`, `intensity` (above 1 for hard sun), `dir` for a window in another wall: `down` (default, a back wall), `left`, `right`, `up`. Daylight through an open door in the bottom wall: `light.windows: [{ "x", "y", "width": 1, "dir": "up", "panes": [1, 1], "source": false }]`. (`light.windows: [{ x, y, width, ... }]` does the same by coordinate, and is refused where no window is drawn on the wall.) | Any room with a window in its back wall: sun by day (`sun`), moon by night (`moon`), the colour of the street's neon in a city. The strongest single cue that a room has an outside |
-| `sun` | Daylight with a direction, in two layers: the sunlit ground is lifted towards a warm white (`"shine"`, default 0.2, a little uneven like thin cloud), and shadows are laid over it. Shadows of buildings grow with their height (wall rows and roof rows), `strength` default 0.42; **Match the art**: most tilesets paint a small shadow into fences, barrels and tree feet; look which way it falls and set `angle` to agree (the stock tilesets paint theirs to the right: `"angle": 55`; 125 is down and to the left). With `sun` the editor-style automatic wall shadows are left out (they always fall to the right); `"shadows": true` brings them back. `angle` is the way the light travels (90 straight down, 125 down and to the left), `length` in tiles (1 at noon, 2-3 late in the day), `strength` (default 0.32) | **Every outdoor map by day.** The direction of daylight is read from shadows, not from rays. One angle for the whole game world at a given hour |
+| `sun` | Daylight with a direction, in layers: the sunlit ground is lifted towards a warm white (`"shine"`, default 0.2), brighter towards the side the sun is on; shadows are laid over it, tinted blue-violet and lit a little by the sky, crisp where they leave their caster and softer towards the tip. Buildings throw shadows as long as they are tall (wall rows and roof rows); trees, posts, rocks and fences throw theirs from the foot, thin for thin things. `strength` default 0.42; **Match the art**: most tilesets paint a small shadow into fences, barrels and tree feet; look which way it falls and set `angle` to agree (the stock tilesets paint theirs to the right: `"angle": 55`; 125 is down and to the left). With `sun` the editor-style automatic wall shadows are left out (they always fall to the right); `"shadows": true` brings them back. `angle` is the way the light travels (90 straight down, 125 down and to the left), `length` in tiles (1 at noon, 2-3 late in the day), `strength` (default 0.32) | **Every outdoor map by day.** The direction of daylight is read from shadows, not from rays. One angle for the whole game world at a given hour |
 | `shafts` | Short beams, each a wedge that ends in a patch of light on the ground: one beam and a thinner one beside it per spot. `at`: `[[x, y], ...]`, the spots where the light lands (keep them two tiles or more clear of the wall behind, or there is no room for the beam); with `dapple` and no `at` they fall through the gaps of the canopy by themselves (`count`). `angle`, `length` (default 4.5 tiles), `width` (0.7), `intensity` (0.16; 0.1-0.25), `color` | Only where something lets a little light through and stops the rest: under a gap in the trees, a hole in a cave or ruin roof, a high window in a dusty hall. **Not on a street, a square or a field**: there is nothing to cut the light into beams, and the build refuses shafts with neither `at` nor `dapple`. Two or three places per map; more reads as an effect, not as light |
 | `haze` | A thin uneven veil of colour: `strength` 0.03-0.15, `color`, `scale` of the patches, `noise: false` for an even tint | Mist, dust, smoke, depth under water, the warm air of a tavern. Past 0.15 it washes the map out |
 | `dapple` | Patches of shade and flecks of sun on the ground near trees: strongest beside them, fading in a clearing, none on the crowns or on water. `strength` (0.25-0.35), `scale` (tiles, default 1.25), `sun` (the flecks), `color` (`moon` for a wood at night) | Under trees. Not on streets or indoors |
 | `occlusion` | A soft shadow where walls meet the floor (default 0.22; 0 turns it off) | Leave it on: it is what seats walls on the ground |
 | `vignette` | Darker screen edges in game (0.2-0.4) | Interiors, caves, horror. Not shown in the static render or whole-map pictures |
 | `bounce` | How far each pool lifts its surroundings (default 0.3) | 0 for hard pools: a stage, a horror cellar |
+| `grade` | The colour of the dark: a thin veil of the ambient's own hue added over a dark map (default 0.035; 0 or `false` turns it off) | It is what makes night blue and a cave teal instead of merely dimmed; raise to 0.06 for a stylised look |
+| `ceiling` | The level of ceilings and the rock between rooms, as a share of the ambient (default 0.8 on a dark map, 1 by day) | Lower (0.6) to sink the mass further and make rooms stand out |
 | `shimmer` | The added picture breathes slowly (on by default with shafts or haze; `false` to stop it) | |
 
 What makes the difference, in order: (1) an ambient colour that is a decision, not grey

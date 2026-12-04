@@ -901,7 +901,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
       // From the fixture down the wall and out onto the floor, as one elongated light that
       // weakens with the height of the wall. Its halo stays a point on the fixture.
       const rows = foot - cy;
-      const end = foot + 0.9;
+      const end = foot + 0.55;
       l.y = (l.hy + end) / 2;
       l.strip = [0, end - l.hy];
       l.pointHalo = true;
