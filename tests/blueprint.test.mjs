@@ -919,7 +919,10 @@ test("light: the shape of a pool, sky light, reflections, solid ground", async (
     const onGreen = bakeLight(map, { ambient: "interior_night", occlusion: 0, lights: [warm] }, { albedo: green });
     const onGrey = bakeLight(map, { ambient: "interior_night", occlusion: 0, lights: [warm] }, { albedo: grey });
     const ratio = im => at(im.image, im.resolution, 6.2, 11.5, 2) / at(im.image, im.resolution, 6.2, 11.5, 0);
-    assert.ok(ratio(onGreen) > ratio(onGrey) + 0.15, "whiter light where the ground is of another colour");
+    assert.ok(ratio(onGreen) > ratio(onGrey) + 0.02, "a little whiter where the ground is of another colour");
+    // and less orange is added on top of it there (the added orange is what stains a lawn)
+    const added = im => at(im.glow, im.resolution, 6.2, 11.5, 0) - at(im.glow, im.resolution, 6.2, 11.5, 2);
+    assert.ok(added(onGreen) < added(onGrey) - 2, "less of the light's hue is added on green ground");
   } finally {
     cleanup(root);
   }
