@@ -1001,27 +1001,14 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const a = Math.max(4, albedo[t * 3 + c]);
         if (a > Lg) fadeM[t * 3 + c] = 1 - fade + (fade * Lg) / a;
         else { fadeM[t * 3 + c] = 1 - fade; fadeA[t * 3 + c] = (fade * Lg) / 255; }
+        if (c === 1) fadeM[t * 3 + c] *= 1 - 0.13 * fade;
+        if (c === 0) fadeM[t * 3 + c] *= 1 - 0.06 * fade;
       }
     }
   }
-  // "gild": under a warm low sun (golden hour, sunset) the lit ground gives up part of its
-  // own colour for the sun's; what lies in shadow keeps its colour and its depth.
-  let gildM = null, gildA = null, gildWater = null;
-  const gild = spec.sun && warmDay > 0 && albedo && albedo.length === map.width * map.height * 3 ? Math.max(0, Math.min(0.6, Number((spec.sun === true ? {} : spec.sun).gild ?? 0.5 * warmDay))) : 0;
-  if (gild > 0) {
-    const n = map.width * map.height;
-    gildM = new Float32Array(n * 3); gildA = new Float32Array(n * 3); gildWater = new Uint8Array(n);
-    for (let t = 0; t < n; t++) {
-      const Lg = Math.max(6, 0.2126 * albedo[t * 3] + 0.7152 * albedo[t * 3 + 1] + 0.0722 * albedo[t * 3 + 2]);
-      const id0 = map.data[t] || 0, water = id0 >= 2048 && id0 < 2816; // (an A1 tile: water, lava)
-      for (let c = 0; c < 3; c++) {
-        const a = Math.max(4, albedo[t * 3 + c]);
-        if (a > Lg) gildM[t * 3 + c] = 1 - gild + (gild * Lg) / a;
-        else { gildM[t * 3 + c] = 1 - gild; gildA[t * 3 + c] = (gild * Lg) / 255; }
-      }
-      if (water) gildWater[t] = 1;
-    }
-  }
+  // "gild": under a warm low sun (golden hour, sunset) what the sun touches is short of green
+  // and blue and a little richer in red; what lies in shadow keeps its colour and its depth.
+  const gild = spec.sun && warmDay > 0 ? Math.max(0, Math.min(0.6, Number((spec.sun === true ? {} : spec.sun).gild ?? 0.34 * warmDay))) : 0;
   // (read between cell centres, so there is no step or rim where two kinds of ground meet)
   const between = (arr, px, py, c) => {
     const gx = Math.max(0, Math.min(map.width - 1.001, (px + 0.5) / res - 0.5)), gy = Math.max(0, Math.min(map.height - 1.001, (py + 0.5) / res - 0.5));
@@ -1096,7 +1083,6 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       }
       if (dayVar && grid[Math.floor(py / res) * map.width + Math.floor(px / res)] === 0) base *= 1 - dayVar * smooth((noise((px + 0.5) / res / 12, (py + 0.5) / res / 12, 71) - 0.25) / 0.5);
       if (dayField) base *= 0.76 + 0.24 * smooth(dayField[i] / 0.3);
-      if (albLum && shine > 0) { const tE = Math.floor(py / res) * map.width + Math.floor(px / res); if (grid[tE] === 0 && albRef[tE]) base *= Math.max(0.95, Math.min(1.16, (albRef[tE] / albLum[tE]) ** 0.4)); }
       if (albLum && shine > 0 && grid[Math.floor(py / res) * map.width + Math.floor(px / res)] !== 1) base *= 1 - 0.1 * smooth((albLum[Math.floor(py / res) * map.width + Math.floor(px / res)] - 190) / 55);
       // light adds to the ambient level; the brightest channel is kept at or under white so colour survives
       const tileIndex = Math.floor(py / res) * map.width + Math.floor(px / res);
@@ -1111,16 +1097,14 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         fadeAdd = [amb[0] * between(fadeA, px, py, 0), amb[1] * between(fadeA, px, py, 1), amb[2] * between(fadeA, px, py, 2)];
         amb = [amb[0] * between(fadeM, px, py, 0), amb[1] * between(fadeM, px, py, 1), amb[2] * between(fadeM, px, py, 2)];
       }
-      if (gildM) {
+      if (gild > 0) {
         const lit = 1 - (cast ? Math.min(1, cast[i]) : 0);
         if (lit > 0) {
+          const kindHere = grid[Math.floor(py / res) * map.width + Math.floor(px / res)];
+          const g = gild * lit * (kindHere === 0 ? 1 : 0.45), was = amb; // (a copy below: "amb" may be the map's own ambient)
+          amb = [was[0], was[1] * (1 - 0.3 * g), was[2] * (1 - 0.42 * g)];
           fadeAdd = fadeAdd || [0, 0, 0];
-          const was = amb; amb = [0, 0, 0]; // (a copy: "amb" may be the map's own ambient)
-          // Fading towards grey is not enough to turn lime grass gold: the sun's light itself is
-          // short of green and blue, so those are held back in what it lights and a little red is given.
-          const g = gild * lit * (gildWater[Math.floor(py / res) * map.width + Math.floor(px / res)] ? 0.5 : 1), HOLD = [1, 1 - 0.34 * g, 1 - 0.44 * g];
-          for (let c = 0; c < 3; c++) { fadeAdd[c] += was[c] * between(gildA, px, py, c) * lit * HOLD[c]; amb[c] = was[c] * (1 + (between(gildM, px, py, c) - 1) * lit) * HOLD[c]; }
-          fadeAdd[0] += was[0] * 0.12 * g;
+          fadeAdd[0] += was[0] * 0.13 * g; fadeAdd[1] += was[1] * 0.07 * g; // (the brightness the hold takes away, given back warm)
         }
       }
       if (hueBack) {
