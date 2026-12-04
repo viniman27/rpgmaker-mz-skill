@@ -1023,6 +1023,8 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     const mx = Math.max(...ambientHue, 1), sat = (mx - Math.min(...ambientHue)) / mx;
     return n > 4 && sat > 0.3 ? [v[0] / n, v[1] / n, v[2] / n, smooth((sat - 0.3) / 0.15)] : null;
   })();
+  // how much of an addition a channel can still take over this cell's ground at this light level (0-1)
+  const roomFor = (tile, c, level) => (albedo && albedo.length === map.width * map.height * 3 ? smooth((238 - (albedo[tile * 3 + c] * Math.min(255, level)) / 255) / 70) : 1);
   // how the full colour of the ambient differs from its neutralised form, per channel
   const hueBack = gradeOn && albedo && albedo.length === map.width * map.height * 3 ? [ambientHue[0] / Math.max(1, ambient[0]), ambientHue[1] / Math.max(1, ambient[1]), ambientHue[2] / Math.max(1, ambient[2])] : null;
   const img = new Image(W, H);
@@ -1104,7 +1106,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
           const g = gild * lit * (kindHere === 0 ? 1 : 0.45), was = amb; // (a copy below: "amb" may be the map's own ambient)
           amb = [was[0], was[1] * (1 - 0.3 * g), was[2] * (1 - 0.42 * g)];
           fadeAdd = fadeAdd || [0, 0, 0];
-          fadeAdd[0] += was[0] * 0.13 * g; fadeAdd[1] += was[1] * 0.07 * g; // (the brightness the hold takes away, given back warm)
+          { const tG = Math.floor(py / res) * map.width + Math.floor(px / res); fadeAdd[0] += was[0] * 0.13 * g * roomFor(tG, 0, was[0]); fadeAdd[1] += was[1] * 0.07 * g * roomFor(tG, 1, was[1]); } // (the brightness the hold takes away, given back warm)
         }
       }
       if (hueBack) {
@@ -1160,7 +1162,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const lit = (1 - (cast ? cast[i] : 0)) * (0.82 + 0.36 * side) * (0.92 + 0.16 * noise(px / res / 16, py / res / 16, 31)) * (dStrength ? base : 1);
         const pale = albLum ? smooth((albLum[tileIndex] - 170) / 70) : 0;
         const add = shine * lit * (1 - 0.8 * pale);
-        over[i * 3] += shineColor[0] * add; over[i * 3 + 1] += shineColor[1] * add; over[i * 3 + 2] += shineColor[2] * add;
+        for (let c = 0; c < 3; c++) over[i * 3 + c] += shineColor[c] * add * roomFor(tileIndex, c, c === 0 ? R : c === 1 ? G : B);
         // the shade is lit by the sky: a little blue-violet light, where the sun gives none
         const sky = cast ? cast[i] * castStrength * 0.2 : 0;
         if (sky > 0) { over[i * 3] += 96 * sky; over[i * 3 + 1] += 112 * sky; over[i * 3 + 2] += 255 * sky; }

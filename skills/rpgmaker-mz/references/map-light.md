@@ -523,6 +523,10 @@ same cell: `{ "name": "hearth", "x": 20, "y": 9, "sheet": "!Flame", "index": 3,
 "direction": 8, "priority": "above", "through": true, "light": { "color": "fire",
 "radius": 4, "flicker": true } }` in `decor` (the sheet's eight blocks are indexes 0-7; open the PNG in img/characters to pick the flame you want).
 
+Under a sun, a darker variant of the ground laid in blocks (tall grass, damp earth) reads as a
+shadow that nothing casts, and the build warns about it: keep such ground under the trees
+that would shade it, or break it into small irregular patches.
+
 After the build, look at the picture and check each bright spot against this: can you
 point at what emits it? Does every window that has light on the floor exist on the
 wall? Is there any beam that does not start at an opening? Remove what fails.

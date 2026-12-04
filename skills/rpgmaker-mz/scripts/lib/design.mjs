@@ -1023,6 +1023,32 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
           }
           albedo.set(c, (y * map.width + x) * 3);
         }
+        // Under a sun, a darker variant of the ground laid over it in blocks (tall grass, damp
+        // earth) reads as a shadow nothing casts: its straight edge is the edge of a shade.
+        if (spec.sun) {
+          const lumOf = c => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+          const kinds = new Map();
+          for (let y = 0; y < map.height; y++) for (let x = 0; x < map.width; x++) {
+            const a0 = getTile(map, x, y, 0), b0 = getTile(map, x, y, 1);
+            if (!a0 || !b0 || !isAutotile(b0)) continue;
+            const under = memo.get(a0 + ",0") || (() => {
+              cellImg.fill(0, 0, ts, ts, [0, 0, 0, 255]); art.draw(cellImg, a0, 0, 0);
+              let r = 0, g = 0, bl = 0;
+              for (let i = 0; i < ts * ts * 4; i += 4) { r += cellImg.data[i]; g += cellImg.data[i + 1]; bl += cellImg.data[i + 2]; }
+              const c = [r / (ts * ts), g / (ts * ts), bl / (ts * ts)]; memo.set(a0 + ",0", c); return c;
+            })();
+            const over = memo.get(a0 + "," + b0);
+            // a full cell of it (shape 0 of the autotile), clearly darker and of much the same hue as what lies under it
+            if (!over || lumOf(over) > 0.8 * lumOf(under)) continue;
+            const mxU = Math.max(...under, 1), mxO = Math.max(...over, 1);
+            if (Math.abs(under[0] / mxU - over[0] / mxO) > 0.1 || Math.abs(under[2] / mxU - over[2] / mxO) > 0.1 || Math.abs(under[1] / mxU - over[1] / mxO) > 0.1) continue;
+            const k = autotileKind(b0);
+            const e = kinds.get(k) || { n: 0, at: [x, y] };
+            e.n++; kinds.set(k, e);
+          }
+          const dark = [...kinds.values()].filter(e => e.n >= 16);
+          if (dark.length) warnings.push(`light: ${dark.reduce((n, e) => n + e.n, 0)} cell(s) of a darker variant of the ground (around (${dark[0].at[0]},${dark[0].at[1]})) lie in the open under a sun. Laid in blocks, a darker ground reads as a shadow that nothing casts. Keep it where something does cast (under the trees, against the north side of a wall), break it into small irregular patches, or use a variant of about the same brightness.`);
+        }
       } catch { albedo = null; }
     }
     const objectAt = (x, y, test) => inBounds(map, x, y) && [2, 3].some(z => { const id = getTile(map, x, y, z); return id && flagsOf && test(flagsOf[id] || 0); });
