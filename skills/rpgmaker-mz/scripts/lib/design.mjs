@@ -1025,7 +1025,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
         }
         // Under a sun, a darker variant of the ground laid over it in blocks (tall grass, damp
         // earth) reads as a shadow nothing casts: its straight edge is the edge of a shade.
-        if (spec.sun) {
+        if (spec.sun && !(typeof spec.ambient === "string" && /night|moon|dusk|evening|blue_hour|dark|cave|horror|blackout/.test(spec.ambient))) {
           const lumOf = c => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
           const kinds = new Map();
           for (let y = 0; y < map.height; y++) for (let x = 0; x < map.width; x++) {
@@ -1087,10 +1087,11 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
     for (const l of decorLights) {
       const moved = !l.auto;
       if (moved && (l.strip !== undefined || l.cone || l.lift !== undefined || !Number.isFinite(l.x) || !Number.isFinite(l.y))) continue;
-      if (moved) { l.hx = l.x; l.hy = l.y; } // (its halo is where the light was put)
-      if (!Number.isFinite(l.hx) || !Number.isFinite(l.hy)) continue;
-      const cx = Math.floor(l.hx), cy = Math.floor(l.hy);
+      const sx0 = moved ? l.x : l.hx, sy0 = moved ? l.y : l.hy;
+      if (!Number.isFinite(sx0) || !Number.isFinite(sy0)) continue;
+      const cx = Math.floor(sx0), cy = Math.floor(sy0);
       if (!inBounds(map, cx, cy) || wallGrid[cy * map.width + cx] !== 1) continue;
+      if (moved) { l.hx = l.x; l.hy = l.y; } // (moved onto the wall: its halo is where the light was put)
       const radius = Number(l.radius) || 4;
       let foot = -1;
       for (let y = cy + 1; y <= cy + 3 && y < map.height; y++) if (wallGrid[y * map.width + cx] === 0) { foot = y; break; }

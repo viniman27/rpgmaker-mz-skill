@@ -271,7 +271,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
   // Where one light reaches and how strongly: write(px, py, k, wm) for every lit pixel
   // (k = strength there, wm = how far its colour goes towards white near the source).
   // what a wall cell is made of: its autotile kind (or its tile, for a pre-drawn one)
-  const matOf = (x, y) => { const id = x >= 0 && y >= 0 && x < map.width && y < map.height ? getTile(map, x, y, 0) : 0; return id >= TILE.A1 ? autotileKind(id) : -id; };
+  const matOf = (x, y) => { const id = x >= 0 && y >= 0 && x < map.width && y < map.height ? getTile(map, x, y, 0) : 0; return id >= TILE.A1 ? autotileKind(id) : -1; };
   const castPool = (L, write) => {
     // a source placed inside a wall (a wall lamp, a neon sign) shines from the face outwards
     const sgx = L.seg ? Math.abs(L.seg[0]) : 0, sgy = L.seg ? Math.abs(L.seg[1]) : 0, sg2 = sgx * sgx + sgy * sgy;
@@ -1035,7 +1035,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     return n > 4 && sat > 0.3 ? [v[0] / n, v[1] / n, v[2] / n, smooth((sat - 0.3) / 0.15)] : null;
   })();
   // how much of an addition a channel can still take over this cell's ground at this light level (0-1)
-  const roomFor = (tile, c, level) => (albedo && albedo.length === map.width * map.height * 3 ? smooth((238 - (albedo[tile * 3 + c] * Math.min(255, level)) / 255) / 70) : 1);
+  const roomFor = (px, py, c, level) => (albedo && albedo.length === map.width * map.height * 3 ? smooth((238 - (between(albedo, px, py, c) * Math.min(255, level)) / 255) / 70) : 1);
   // how the full colour of the ambient differs from its neutralised form, per channel
   const hueBack = gradeOn && albedo && albedo.length === map.width * map.height * 3 ? [ambientHue[0] / Math.max(1, ambient[0]), ambientHue[1] / Math.max(1, ambient[1]), ambientHue[2] / Math.max(1, ambient[2])] : null;
   const img = new Image(W, H);
@@ -1117,7 +1117,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
           const g = gild * lit * (kindHere === 0 ? 1 : 0.45), was = amb; // (a copy below: "amb" may be the map's own ambient)
           amb = [was[0], was[1] * (1 - 0.3 * g), was[2] * (1 - 0.42 * g)];
           fadeAdd = fadeAdd || [0, 0, 0];
-          { const tG = Math.floor(py / res) * map.width + Math.floor(px / res); fadeAdd[0] += was[0] * 0.13 * g * roomFor(tG, 0, was[0]); fadeAdd[1] += was[1] * 0.07 * g * roomFor(tG, 1, was[1]); } // (the brightness the hold takes away, given back warm)
+          { fadeAdd[0] += was[0] * 0.13 * g * roomFor(px, py, 0, was[0]); fadeAdd[1] += was[1] * 0.07 * g * roomFor(px, py, 1, was[1]); } // (the brightness the hold takes away, given back warm)
         }
       }
       if (hueBack) {
@@ -1163,7 +1163,9 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       if (m > 255) {
         R = (R * 255) / m; G = (G * 255) / m; B = (B * 255) / m;
       }
-      if (cast && cast[i] > 0) { const c = castStrength * cast[i]; R *= 1 - c * 0.96; G *= 1 - c * 0.95; B *= 1 - c * 0.8; } // shade leans blue-violet, as open shade under a sky does
+      let warmGround = 0.5;
+      if (cast && cast[i] > 0 && albLum) warmGround = smooth((between(albedo, px, py, 0) - between(albedo, px, py, 2) - 12) / 55);
+      if (cast && cast[i] > 0) { const c = castStrength * cast[i]; R *= 1 - c * (1 - 0.04 * warmGround); G *= 1 - c * (0.88 + 0.07 * warmGround); B *= 1 - c * (0.48 + 0.32 * warmGround); } // shade leans blue-violet, as open shade under a sky does
       // Daylight has to be brighter than the art in the sun and darker in the shade, or the
       // map stays as flat as its tiles. The sunlit part gets a warm lift, a little uneven
       // (thin cloud, haze), and none of it falls in the cast shadows.
@@ -1173,9 +1175,9 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const lit = (1 - (cast ? cast[i] : 0)) * (0.82 + 0.36 * side) * (0.92 + 0.16 * noise(px / res / 16, py / res / 16, 31)) * (dStrength ? base : 1);
         const pale = albLum ? smooth((albLum[tileIndex] - 170) / 70) : 0;
         const add = shine * lit * (1 - 0.8 * pale);
-        for (let c = 0; c < 3; c++) over[i * 3 + c] += shineColor[c] * add * roomFor(tileIndex, c, c === 0 ? R : c === 1 ? G : B);
+        for (let c = 0; c < 3; c++) over[i * 3 + c] += shineColor[c] * add * roomFor(px, py, c, c === 0 ? R : c === 1 ? G : B);
         // the shade is lit by the sky: a little blue-violet light, where the sun gives none
-        const sky = cast ? cast[i] * castStrength * 0.11 : 0;
+        const sky = cast ? cast[i] * castStrength * (0.2 - 0.09 * warmGround) : 0;
         if (sky > 0) { over[i * 3] += 96 * sky; over[i * 3 + 1] += 112 * sky; over[i * 3 + 2] += 255 * sky; }
         hasOver = true;
       }
