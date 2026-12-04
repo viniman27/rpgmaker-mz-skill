@@ -696,3 +696,63 @@ test("light: zones, windows in any wall, shadows of objects, emitters on walls, 
     cleanup(root);
   }
 });
+
+test("light: strips, lights that move, rows by repeat, shadows of objects, one kind of lamp", async () => {
+  const root = makeProject();
+  try {
+    paint(root);
+    const { bakeLight } = await import("../skills/rpgmaker-mz/scripts/lib/light.mjs");
+    const bp = structuredClone(ROOMS);
+    const at = (im, r, x, y, c = 0) => im.data[(Math.floor(y * r) * im.width + Math.floor(x * r)) * 4 + c];
+
+    // a row laid out by "repeat": even steps, both ends, names numbered
+    bp.decor.push({ name: "tube", x: 2, y: 12, tile: "lamp", through: true, repeat: { to: [8, 12], every: 3 }, light: { color: "cold", radius: 1.5, strip: 2 } });
+    bp.decor.push({ name: "beacon", x: 14, y: 12, tile: "lamp", through: true, light: { color: "red", radius: 3, blink: true } });
+    bp.decor.push({ name: "core", x: 16, y: 11, tile: "lamp", through: true, light: { color: "cyan", radius: 3, pulse: { strength: 0.6 } } });
+    bp.light = { ambient: "interior_night" };
+    fs.writeFileSync(path.join(root, "s.json"), JSON.stringify(bp));
+    let cli = rmmz(root, "map", "build", path.join(root, "s.json"));
+    assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+    const map = new Project(root).map(3);
+    const names = map.events.filter(Boolean).map(e => e.name);
+    for (const n of ["tube", "tube_2", "tube_3"]) assert.ok(names.includes(n), n);
+    assert.deepEqual(map.events.filter(e => e && /^tube/.test(e.name)).map(e => e.x), [2, 5, 8]);
+    assert.match(map.events.find(e => e && e.name === "beacon").note, /<light:2\.4,#ff4c42,blink,0\.8>/);
+    assert.match(map.events.find(e => e && e.name === "core").note, /<light:2\.4,#46e2f0,pulse,0\.6>/);
+    assert.match(rmmz(root, "map", "build", (fs.writeFileSync(path.join(root, "r.json"), JSON.stringify({ ...bp, decor: [{ name: "x", x: 2, y: 12, tile: "lamp", repeat: { to: [8, 12] } }] })), path.join(root, "r.json"))).stderr, /repeat: needs "every"/);
+    assert.match(rmmz(root, "map", "build", (fs.writeFileSync(path.join(root, "r.json"), JSON.stringify({ ...bp, objects: [{ tile: "lamp", x: 3, y: 8, light: { blink: true } }] })), path.join(root, "r.json"))).stderr, /need a decoration/);
+
+    // a strip lights a band: as bright at its end as at its middle, where a point light has faded
+    const strip = bakeLight(map, { ambient: "dark", occlusion: 0, bounce: 0, lights: [{ x: 5, y: 12, radius: 1.5, strip: 4, glow: 0.5 }] });
+    const point = bakeLight(map, { ambient: "dark", occlusion: 0, bounce: 0, lights: [{ x: 5, y: 12, radius: 1.5, glow: 0.5 }] });
+    assert.ok(at(strip.image, strip.resolution, 7.2, 12.5) > at(point.image, point.resolution, 7.2, 12.5) + 60, "lit along its length");
+    assert.ok(Math.abs(at(strip.image, strip.resolution, 7.2, 12.5) - at(strip.image, strip.resolution, 5.5, 12.5)) < 25, "even along the strip");
+    assert.ok(at(strip.glow, strip.resolution, 7.2, 12.5) > 40 && at(strip.glow, strip.resolution, 5.5, 13.4) < 15, "its halo is a thin line");
+    assert.throws(() => bakeLight(map, { lights: [{ x: 5, y: 12, strip: [0, 0] }] }), /strip: a length in tiles/);
+
+    // a tree: one shadow from its foot the way the light travels, longer with its crown
+    const tall = (x, y) => (x === 5 && y === 12) || (x === 15 && y === 12);
+    const crown = (x, y) => tall(x, y) || (x === 15 && (y === 11 || y === 10));
+    const sun = bakeLight(map, { ambient: "day", occlusion: 0, sun: { angle: 90, length: 1.5, strength: 0.4 } }, { solid: tall, canopy: crown });
+    assert.ok(at(sun.image, sun.resolution, 5.5, 13.2) < 235, "shadow below the object");
+    assert.equal(at(sun.image, sun.resolution, 7.5, 12.5), 255, "none beside it");
+    assert.ok(at(sun.image, sun.resolution, 15.5, 14.3) < at(sun.image, sun.resolution, 5.5, 14.3), "the taller one reaches further");
+
+    // added light has a ceiling: a shaft pushed far past its range does not wipe the floor out
+    const hot = bakeLight(map, { ambient: "cave", shafts: { at: [[5, 12]], intensity: 3 }, lights: [{ x: 5, y: 12, radius: 3, intensity: 3 }] });
+    let peak = 0;
+    for (let i = 0; i < hot.glow.data.length; i += 4) peak = Math.max(peak, hot.glow.data[i]);
+    assert.ok(peak <= 170, "the added picture stays under its ceiling: " + peak);
+
+    // nine lights on the same thing: the build says so
+    bp.decor = bp.decor.filter(d => !/^(tube|beacon|core)/.test(d.name));
+    bp.decor.push({ name: "post", x: 2, y: 10, tile: "lamp", through: true, repeat: { to: [8, 10], count: 4 }, light: { color: "warm", radius: 1.5 } });
+    bp.decor.push({ name: "post_b", x: 2, y: 13, tile: "lamp", through: true, repeat: { to: [8, 13], count: 5 }, light: { color: "warm", radius: 1.5 } });
+    fs.writeFileSync(path.join(root, "s.json"), JSON.stringify(bp));
+    cli = rmmz(root, "map", "build", path.join(root, "s.json"));
+    assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+    assert.match(cli.stdout, /9 of the 9 lights are the same thing/);
+  } finally {
+    cleanup(root);
+  }
+});

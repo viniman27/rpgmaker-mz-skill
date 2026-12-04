@@ -39,6 +39,8 @@
  *   <light:2,#ff963c>           with a colour
  *   <light:2,#ff963c,flicker>   that flickers like a flame
  *   <light:2,#ff963c,flicker,0.5>   a number from 0 to 1 sets its strength
+ *   <light:3,#ff4c42,pulse>     that breathes slowly (a beacon, a reactor)
+ *   <light:3,#ff4c42,blink>     that goes on and off (an alarm)
  *
  * Event lights follow the event and go out when it has no active page or is
  * erased. Moving lights are round and are not stopped by walls: keep them
@@ -81,9 +83,11 @@
             radius: radius,
             tint: hex ? parseInt(hex.slice(1), 16) : 0xffd696,
             flicker: parts.includes("flicker"),
+            pulse: parts.includes("pulse"),
+            blink: parts.includes("blink"),
             // a number from 0 to 1 after the colour: how strong the glow is. A flame's
             // glow sits on a baked pool and only makes it tremble, so it is weak.
-            strength: (parts.slice(1).map(Number).find(n => n > 0 && n <= 1)) || (parts.includes("flicker") ? 0.35 : 0.8)
+            strength: (parts.slice(1).map(Number).find(n => n > 0 && n <= 1)) || (parts.includes("flicker") ? 0.35 : parts.includes("pulse") ? 0.5 : 0.8)
         };
     };
 
@@ -111,6 +115,17 @@
             const n = Math.sin(t * 0.21) * 0.5 + Math.sin(t * 0.37 + 1.3) * 0.3 + Math.sin(t * 0.93) * 0.2;
             size *= 1 + n * 0.06;
             alpha = spec.strength * (0.8 + n * 0.2);
+        }
+        if (!window.__rmmzStill) {
+            const t = Graphics.frameCount + sprite._phase;
+            if (spec.pulse) {
+                // breathes over about three seconds
+                alpha = spec.strength * (0.55 + 0.45 * Math.sin(t * 0.035));
+            } else if (spec.blink) {
+                // on for half a second in every second, with soft edges
+                const c = Math.sin(t * 0.105);
+                alpha = spec.strength * Math.max(0, Math.min(1, c * 4 + 0.5));
+            }
         }
         sprite.x = x;
         sprite.y = y;

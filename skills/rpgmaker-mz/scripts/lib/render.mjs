@@ -103,6 +103,24 @@ export class TilesetArt {
     dst.blit(img, sx, sy, w, w, dx, dy);
   }
 
+  /** A counter or table (an A2 kind flagged counter) hangs half a tile over the cell below it. */
+  isTable(tileId) {
+    return tileId >= TILE.A2 && tileId < TILE.A3 && !!(this.flag(tileId) & 0x80);
+  }
+
+  /** The front edge of the table in the cell above, drawn on the top half of this cell (Tilemap._addTableEdge). */
+  tableEdge(dst, tileId, dx, dy) {
+    const kind = autotileKind(tileId), shape = autotileShape(tileId);
+    const bx = (kind % 8) * 2, by = (Math.floor(kind / 8) - 2) * 3;
+    const img = this.image(1), quarters = AUTOTILE_TABLES.floor[shape];
+    if (!img || !quarters) return;
+    const h = this.size / 2;
+    for (let i = 0; i < 2; i++) {
+      const [qsx, qsy] = quarters[2 + i];
+      dst.blit(img, (bx * 2 + qsx) * h, (by * 2 + qsy) * h + h / 2, h, h / 2, dx + i * h, dy);
+    }
+  }
+
   _autotile(dst, tileId, dx, dy) {
     const kind = autotileKind(tileId);
     const shape = autotileShape(tileId);
@@ -579,7 +597,13 @@ export function renderMap(project, mapId, opts = {}) {
     for (let y = 0; y < map.height; y++) {
       for (let x = 0; x < map.width; x++) {
         const id = getTile(map, x, y, z);
-        if (!id || painted.ground) continue;
+        if (painted.ground) continue;
+        // as the engine does: the counter in the cell above shows its front here
+        if (z === 1 && y > 0 && !art.isTable(id)) {
+          const up = getTile(map, x, y - 1, 1);
+          if (art.isTable(up)) { if (id) art.draw(img, id, margin + x * size, margin + y * size); art.tableEdge(img, up, margin + x * size, margin + y * size); continue; }
+        }
+        if (!id) continue;
         if (art.flag(id) & 0x10 && z >= 2) stars.push([id, x, y]);
         else art.draw(img, id, margin + x * size, margin + y * size);
       }

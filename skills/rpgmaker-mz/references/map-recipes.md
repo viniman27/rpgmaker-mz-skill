@@ -225,7 +225,43 @@ pppppppp      pavement in front
 - **Street width** at 48 px tiles: pavement 2-3 rows, road 3-5 rows. A map this wide
   scrolls; compose each screenful (17x13 tiles) to have its own point of interest.
 
-Checklist before calling an exterior done: does the skyline vary? are facades staggered?
+### Paths, squares and where things stand
+
+A settlement reads as designed when its ground follows how people move, and as random
+when paving and props are scattered to fill space.
+
+- **Every door is connected.** From each door a path runs to the road network: the door
+  opens on a step or a strip of paving as wide as the door, and a path leaves it
+  straight ahead before it turns. A house floating in grass with a road passing three
+  tiles away is the commonest flaw. Draw the roads first, then set the buildings so
+  their doors face them, then join each door.
+- **Three kinds of ground, in rank**: the main road (the widest, the hardest material,
+  2-3 tiles), lanes (1-2 tiles, a lesser material), private paths (1 tile, dirt or
+  stepping stones). Rank shows where to go without a sign. A square is where roads meet
+  and widen, in the main road's material or a finer one; it is not a slab dropped
+  beside the road.
+- **Paths go somewhere and take the short way**: door to road, road to gate, lane to
+  the well. People cut corners, so a diagonal desire line across a green is right and
+  two right-angle turns around it are not. A path that ends in nothing needs a reason
+  at its end (a bench, a grave, a view, a shed).
+- **Edges are deliberate**: paving meets grass along a straight run or a clear curve,
+  and where a road meets a building there is a forecourt, a step or a porch. Ragged
+  one-tile bites out of a paved area look like a mistake unless the place is ruined.
+- **A square has a centre and an edge.** The centre holds one thing (well, fountain,
+  statue, tree). The edge holds what belongs to the buildings around it (stalls,
+  benches, signs, barrels) and the lamps. The middle band between them stays clear:
+  that is where people walk.
+- **Repeated things stand in rows, pairs or at corners**, never sprinkled: lamps,
+  trees along an avenue, bollards, banners. Set them out with `"repeat"`:
+  `{ "tile": "lamp", "x": 8, "y": 14, "repeat": { "to": [32, 14], "every": 6 } }` lays one
+  every six tiles from (8,14) to (32,14); `"count": 4` spreads four evenly instead. It
+  works on `objects` and on `decor`, and anything on the entry (its `light`) is repeated
+  with it. One-off things (a cart, a pile of crates, a sleeping dog) are what breaks
+  the order, and they go off the walking line.
+
+Checklist before calling an exterior done: does every door have a path to the road? do
+the grounds have a rank? does the square have a centre, a clear band and an edge? do
+repeated things stand in rows, pairs or corners? does the skyline vary? are facades staggered?
 does every building say what it is? does the ground change with a reason? is the road
 broken up? does every bright spot have a visible light source?
 
@@ -274,7 +310,8 @@ rmmz map build plan.json --render out.png
   | Outdoors at night | `moonlight` (few lamps), `night` (a lit street), `neon_night` (violet, for neon districts), `snow_night` |
   | Interiors | `interior` (day), `clinic`, `tavern`, `candlelit`, `dim`, `interior_night` |
   | Underground, water | `cave`, `cellar`, `underwater` |
-  | On purpose only | `dark`, `horror`: under 30% of daylight, and the build says so |
+  | Ships, stations, labs | by room: `medbay`, `lab`, `quarters`, `bridge`, `hydroponics`, `engine_room`, `corridor`, `hangar`, `cryo`, `server_room`; states: `red_alert`, `derelict`; outside: `outpost_night` |
+| On purpose only | `dark`, `horror`: under 30% of daylight, and the build says so |
 
   The fewer lamps a map has, the brighter its ambient must be: a field with no lamp
   takes `moonlight`, a market full of them can take `night`; `forest_night` is bluer and
@@ -303,7 +340,8 @@ rmmz map build plan.json --render out.png
   `sodium` (the orange street lamp), `halogen`; `white`, `cold`, `fluorescent`, `mercury`
   (greenish street lamp), `led`, `screen`; `sun`, `golden_sun`, `moon`; neon and signs
   `pink`, `magenta`, `purple`, `blue`, `cyan`, `teal`, `green`, `lime`, `red`, `amber`,
-  `yellow`. Near its source a coloured light goes towards white by itself and shows its
+  `yellow`; built-in sci-fi light `panel`, `holo`, `console`, `grow`, `pod`, `reactor`,
+  `alarm`, `flood`, `taxi_blue`, `pad_green`. Near its source a coloured light goes towards white by itself and shows its
   colour in the falloff, as real lamps and neon do. Typical radius: candle 2-2.5 tiles,
   torch or lantern 3, room lamp 4, street lamp 5-6, a fireplace or campfire 5-6.
 - Each light has two parts: the **pool** on the ground and walls, and a small **halo** on
@@ -385,6 +423,85 @@ rmmz map build plan.json --render out.png
   show in the game, not in the static render. Things that glow by themselves (neon,
   screens) are dimmed with their surroundings unless a source sits on them.
 
+### What gives light
+
+A map lit only by lamp posts looks built by a machine, and in most settings it is wrong:
+a medieval village had no street lighting at all. Light came out of windows and
+doorways, from fires, and from lanterns at the few places that stayed open. Before
+adding a lamp, use what the place already has. The build warns when most of a map's
+lights are one and the same object.
+
+| Setting | What gives light (pick three or four kinds) | Where |
+|---|---|---|
+| Village, old town | **lit windows** and an open doorway spilling on the ground; a lantern on a bracket by the inn and the gate; a brazier at the watch post; the forge; candles at a shrine or in the graveyard; a cooking fire; a string of lanterns across the market on a feast day | on the buildings and at the places that are awake at night; the street between them is dark except where their light falls |
+| City, modern or cyberpunk | shop fronts and signs, vending machines, screens and billboards, lit stairwells and windows, bus shelters, car lights, a fire in a barrel; street lamps only along the main street | the brightest light belongs to what sells something; alleys get one source at most |
+| Forest, wilds | a campfire, a lantern at a tent or a signpost, fireflies and glowing mushrooms or flowers (small, `green`/`teal`/`lime`, radius 1-1.5, low intensity, in clusters of three to five), moonlight on water, a shrine's candles | at the clearing, the crossing, the water's edge; never along the path at even steps |
+| Interior | the hearth, candles on tables and in a chandelier, wall sconces, a lamp on the desk, the glow of the next room through a doorway, the windows (sun by day, moon by night) | where people sit and work; corners and storerooms stay dim |
+| Cave, dungeon, ruin | torches in sconces and braziers on the route, glowing crystals or fungus, lava and embers (`fire`, `pulse`), a shaft from a hole in the roof, runes or a portal (`purple`, `cyan`, `pulse`) | on the main route and at what matters; the player's own light does the rest |
+| Ship, station, lab | **strips** in the floor and along the walls, ceiling tubes, screens and consoles, door frames, status lights, the reactor or engine glow, cryo pods and tanks, a viewport with starlight; alarm beacons | strips mark the way, screens mark what can be used, one strong colour marks the room's purpose |
+
+**Lights that are lines** (`"strip"`): a floor strip, a ceiling tube, the edge of a console,
+a neon line. `"light": { "color": "cyan", "radius": 1.6, "strip": 4 }` is a horizontal
+strip four tiles long centred on the object; `"strip": [0, 3]` a vertical one;
+`{ "length": 5, "angle": 30 }` any direction. Its pool is a band and its halo a thin
+line. Strips are for sci-fi and modern places what lanterns are for a village: use a
+small `radius` (1.2-2) and let them run along the route.
+
+**Lights that move** (on a `decor` entry, shown in the game only): `"flicker"` for flames,
+`"pulse"` for a slow breath (a reactor, a beacon, a rune, an idle console), `"blink"` for
+on and off (an alarm, a failing tube). Each takes `true` or `{ "strength", "radius" }`.
+One or two moving lights on a screen draw the eye; ten are noise.
+
+**Ships, stations and labs by room.** In science fiction the light is built into the set:
+strips, panels, screens, door frames. Tint it (`panel`, not `white`: pure white reads
+dull), keep a dark cool base and spend warm colour sparingly, and give every door a
+light, because lit doors are how players find their way. Each room takes its ambient
+(`"ambient"` on the room) and one accent:
+
+| Room | `ambient` | Main light | Accent | Moves |
+|---|---|---|---|---|
+| Bridge | `bridge` | `panel` strips, consoles | `console` (amber) | a `holo` table, `pulse` |
+| Corridor | `corridor` | a floor strip in `cyan` or `panel`, door frames | one colour for the deck | none; one failing tube (`blink`) at most |
+| Engine room | `engine_room` | the `reactor` | `amber` warning lights | the core, `pulse` |
+| Med bay, lab, clean room | `medbay`, `lab` | an even ceiling grid of `panel` tubes | `green` or `teal` | none |
+| Cryo | `cryo` | the `pod`s | `red` on a failed pod | a faint `pulse` |
+| Hydroponics | `hydroponics` | `grow` bars over the beds | `white` | none |
+| Hangar, cargo | `hangar` | `sodium` or `flood` floods | `amber` | a beacon, `blink` |
+| Quarters | `quarters` | warm panels (`warm`) | a `screen` | none |
+| Server room | `server_room` | status lights (`green`, `blue`), small and many | `amber` | none |
+| Landing pad, outpost at night | `outpost_night` | `flood` lights on the yard | `taxi_blue` edge lights, `pad_green` centre line, `red` on mast tops | mast tops and the pad beacon, `blink` |
+
+States of the same place: **red alert** is `red_alert` as the ambient with the main
+lights at a third of their intensity, `alarm` beacons that `pulse`, and screens keeping
+their colour; **low power** keeps strips and door lights and drops the rest;
+**derelict** is `derelict` with one light in ten still working, the player's own light,
+and the goal glowing at the far end.
+
+### Where lights go
+
+- **At a way in**: one each side of a gate or a main door (a pair is a frame), a single
+  one over a lesser door.
+- **Where the way changes**: a junction, a corner, the top and bottom of stairs, both
+  ends of a bridge.
+- **Along a main road**: on one side at even steps (`repeat`), or staggered left and
+  right at half steps, at the edge of the paving and never on the walking line.
+- **On a square**: at its corners or along its edge, and a symmetric pair or four
+  around the thing at its centre. Not scattered inside it.
+- **On buildings**, in line with what they have: beside the door, under the sign,
+  between two windows.
+- **One kind of fixture per kind of place**: the same post all along the road, the same
+  sconce in every hall. Variety comes from the other emitters, not from mixing posts.
+  Break the row once, where it matters (a larger lamp at the gate, a different colour
+  at the inn): the exception is what gets noticed.
+- **How close together depends on the age of the place.** A modern or sci-fi main
+  street is lit continuously: pools that join, lamps about 1.2 times their radius
+  apart. An old town is not: real lanterns hung 15 to 18 metres apart, so a lamp at
+  each node (gate, junction, inn, well) with dark between them is right, and the
+  windows carry the rest. A post every six tiles in a medieval village is both
+  anachronistic and too bright.
+- **Brightest to dimmest**: the landmark, then public doors, then junctions, then the
+  run of the road, then windows. If everything is equally bright nothing is found.
+
 ### Atmosphere: windows, shafts, haze, canopy
 
 The same `light` object takes the effects that make a lit map look painted. They are
@@ -410,6 +527,7 @@ baked into the two pictures (one multiplied, one added) and cost nothing at run 
 | `dapple` | Patches of shade and flecks of sun on the ground near trees: strongest beside them, fading in a clearing, none on the crowns or on water. `strength` (0.25-0.35), `scale` (tiles, default 1.25), `sun` (the flecks), `color` (`moon` for a wood at night) | Under trees. Not on streets or indoors |
 | `occlusion` | A soft shadow where walls meet the floor (default 0.22; 0 turns it off) | Leave it on: it is what seats walls on the ground |
 | `vignette` | Darker screen edges in game (0.2-0.4) | Interiors, caves, horror. Not shown in the static render or whole-map pictures |
+| `bounce` | How far each pool lifts its surroundings (default 0.3) | 0 for hard pools: a stage, a horror cellar |
 | `shimmer` | The added picture breathes slowly (on by default with shafts or haze; `false` to stop it) | |
 
 What makes the difference, in order: (1) an ambient colour that is a decision, not grey
@@ -425,10 +543,11 @@ Which effects go where:
 | Street, town, field by day | a warm `ambient`, `sun` | shafts, haze, lamps that are off |
 | Street at night | `ambient` `moonlight`, lights on lamps, signs, shop windows; a thin `haze` | shafts, `sun`, pools with no lamp |
 | Dusk | `ambient` `dusk` or `evening`, `sun` with `length` 3 or more, the first lamps at `intensity` 0.6 | full-strength lamps, shafts |
-| Forest, garden | `ambient` `forest` or `golden`, `dapple`, `sun`, shafts through the canopy | lamps by day |
+| Forest, garden | `ambient` `forest` or `golden`, `sun` (each tree, rock and post throws its own shadow from its foot), `dapple` at 0.15-0.25 so those shadows still read, shafts through the canopy | lamps by day, `dapple` over 0.3 |
 | Forest at night | `ambient` `forest_night`, one fire or lantern, `dapple` with `"color": "moon"` | lamps along the path, `haze` over 0.03 |
 | Interior by day | `"window"` on each window (`sun`), a neutral `ambient` | lamps as bright as the windows |
 | Interior at night | lamps and screens, `"window"` in `moon` at low intensity, `vignette` | sunlight colours |
+| Ship, station, lab | `ambient` `dim` or `interior_night` tinted to the room (`[104,120,150]` cold, `[130,112,104]` engine room), strips along the route, screens, one accent colour per room, `"ceiling": 0.8`; `blink` in `red` for an alarm state | warm lamps, `sun`, `dapple`, more than two accents |
 | Cave, ruin, cellar | `ambient` `cave`, `"ceiling": 0.75`, torches with `flicker` on the main route only, shafts `at` each hole in the roof, `light.player` for the dark parts | `sun`, `dapple`, light in every passage |
 
 After the build, look at the picture and check each bright spot against this: can you

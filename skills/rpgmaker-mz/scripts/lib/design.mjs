@@ -79,7 +79,36 @@ function resolveTile(value, tiles, what) {
  * Tiles are replaced wholesale; events stay, except decoration events made by a
  * previous build, which are recreated.
  */
+/**
+ * "repeat": { "to": [x, y], "every": n } or { "to": [x, y], "count": n } on an objects or
+ * decor entry lays copies at even steps from its own position to "to", both ends
+ * included: a row of lamps along a road, torches down a hall, columns.
+ */
+function expandRepeats(list, what) {
+  const out = [];
+  (list || []).forEach((item, i) => {
+    if (!item || item.repeat === undefined) return out.push(item);
+    const r = item.repeat;
+    const label = `${what}[${i}].repeat`;
+    if (!r || !Array.isArray(r.to) || !Number.isInteger(r.to[0]) || !Number.isInteger(r.to[1]) || !Number.isInteger(item.x) || !Number.isInteger(item.y)) throw new RmmzError(`${label}: give { "to": [x, y], "every": n } or { "to": [x, y], "count": n }; the entry needs whole x and y.`);
+    const dx = r.to[0] - item.x, dy = r.to[1] - item.y;
+    const span = Math.max(Math.abs(dx), Math.abs(dy));
+    let n = r.count !== undefined ? Math.round(r.count) : r.every > 0 ? Math.floor(span / r.every) + 1 : 0;
+    if (!(n >= 2)) throw new RmmzError(`${label}: needs "every" (a step in tiles no longer than the distance of ${span}) or "count" of 2 or more.`);
+    const { repeat, ...base } = item;
+    for (let k = 0; k < n; k++) {
+      // with "every" the step is exact and the row may stop short of "to"; with "count" the copies are spread evenly
+      const t = r.count !== undefined ? k / (n - 1) : span ? (k * r.every) / span : 0;
+      out.push({ ...base, x: item.x + Math.round(dx * t), y: item.y + Math.round(dy * t), ...(base.name && k ? { name: `${base.name}_${k + 1}` } : {}) });
+    }
+  });
+  return out;
+}
+
 export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
+  if ((bp.objects || []).some(o => o && o.repeat !== undefined) || (bp.decor || []).some(o => o && o.repeat !== undefined)) {
+    bp = { ...bp, objects: expandRepeats(bp.objects, "objects"), decor: expandRepeats(bp.decor, "decor") };
+  }
   let rows = bp.rows;
   if ((!Array.isArray(rows) || !rows.length) && Array.isArray(bp.size)) rows = Array.from({ length: bp.size[1] }, () => " ".repeat(bp.size[0]));
   if (!Array.isArray(rows) || !rows.length) throw new RmmzError("Blueprint needs \"rows\" (an array of equal-length strings), or \"size\": [width, height] together with \"rooms\".");
@@ -366,7 +395,8 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
     if (o.light) {
       // a sign, a screen, a lit shop window: the light starts at the middle of the object
       const l = typeof o.light === "object" ? o.light : { color: o.light === true ? "warm" : o.light };
-      decorLights.push(emitterLight(l, o.x + t.w / 2, o.y + t.h / 2));
+      decorLights.push({ ...emitterLight(l, o.x + t.w / 2, o.y + t.h / 2), kind: String(o.tile) });
+      if (l.flicker || l.pulse || l.blink) problems.push(`${label}: "flicker", "pulse" and "blink" need a decoration (an event the game can animate); an object tile is baked and steady. Put the light on a "decor" entry with the same tile.`);
     }
     if (o.window) {
       const w = typeof o.window === "object" ? o.window : {};
@@ -442,6 +472,22 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
           blockerUsed = id;
           break;
         }
+      }
+    }
+    if (!blockerUsed) {
+      // No blank tile in its sheets (the stock tilesets are packed full): give the tileset a
+      // transparent sheet of our own in a free slot and block with a tile of that.
+      const slot = [8, 7, 6, 5].find(k => !tileset.tilesetNames[k]);
+      if (slot !== undefined) {
+        const size = art.size * 16;
+        const blank = new Image(size, size);
+        project.pendingImages = project.pendingImages || new Map();
+        project.pendingImages.set("img/tilesets/RMMZ_Blank.png", blank);
+        tileset.tilesetNames[slot] = "RMMZ_Blank";
+        art._images[slot] = blank;
+        blockerUsed = (slot - 5) * 256 + 255;
+        project.markDirty("Tilesets");
+        notes.push(`Tileset #${tileset.id} had no transparent tile to put under solid decoration, so an empty sheet (img/tilesets/RMMZ_Blank.png) was added in its free slot ${"ABCDE"[slot - 4]}.`);
       }
     }
     if (blockerUsed && ((tileset.flags[blockerUsed] | 0) & 0x1f) !== 0x0f) {
@@ -614,13 +660,18 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
       const l = typeof d.light === "object" ? d.light : { color: d.light === true ? "warm" : d.light };
       const at = Array.isArray(d.center) ? d.center : [d.x, d.y];
       // a flame: most of it is baked (walls stop it), a small live glow on the event flickers on top
-      if (l.flicker) {
-        // the live part only makes the baked pool tremble: a third of its strength, half its size
-        const f = typeof l.flicker === "object" ? l.flicker : {};
-        const strength = Math.max(0.05, Math.min(1, f.strength ?? 0.35));
-        ev.note += ` <light:${Math.round((f.radius ?? (l.radius || 4) * 0.55) * 10) / 10},${lightHex(l.color, `decor "${d.name || ev.name}" light.color`)},flicker,${strength}>`;
+      // A light that moves (a flame, a beacon, an alarm) is partly baked and partly live: the
+      // baked pool stays, a glow on the event trembles, breathes or goes on and off over it.
+      const live = l.flicker ? "flicker" : l.pulse ? "pulse" : l.blink ? "blink" : null;
+      let bakedShare = 1;
+      if (live) {
+        const f = typeof l[live] === "object" ? l[live] : {};
+        const strength = Math.max(0.05, Math.min(1, f.strength ?? (live === "flicker" ? 0.35 : live === "pulse" ? 0.5 : 0.8)));
+        ev.note += ` <light:${Math.round((f.radius ?? (l.radius || 4) * (live === "flicker" ? 0.55 : 0.8)) * 10) / 10},${lightHex(l.color, `decor "${d.name || ev.name}" light.color`)},${live},${strength}>`;
+        // the more of the light is live, the less of it is baked: an alarm that is off is nearly dark
+        bakedShare = live === "flicker" ? 0.9 : live === "pulse" ? 0.7 : 0.35;
       }
-      decorLights.push(emitterLight({ ...l, intensity: (l.intensity ?? 1) * (l.flicker ? 0.9 : 1) }, at[0] + (Number.isInteger(at[0]) ? 0.5 : 0), at[1] + (Number.isInteger(at[1]) ? 0.5 : 0)));
+      decorLights.push({ ...emitterLight({ ...l, intensity: (l.intensity ?? 1) * bakedShare }, at[0] + (Number.isInteger(at[0]) ? 0.5 : 0), at[1] + (Number.isInteger(at[1]) ? 0.5 : 0)), kind: String(d.sheet ? d.sheet + ":" + (d.index ?? 0) : d.tile) });
     }
     if (d.window) {
       // a window on a wall: its light falls on the floor below
@@ -739,6 +790,15 @@ export function buildBlueprint(project, bp, { baseDir = "." } = {}) {
       for (let y = cy + 1; y <= cy + 4 && y < map.height; y++) if (wallGrid[y * map.width + cx] === 0) { l.y = y + 0.35; break; }
     }
     const baked = bakeLight(map, { ...spec, lights, windows, zones }, { tileSize: project.system.tileSize || 48, solid, canopy });
+    if (spec.shafts && typeof spec.shafts === "object" && spec.shafts.intensity > 0.4) warnings.push(`light.shafts.intensity ${spec.shafts.intensity}: over about 0.35 the patch where the beam lands burns out. A shaft is the faintest light on a map; to make the spot matter, clear other lamps away from it instead.`);
+    const hot = lights.filter(l => l && l.intensity > 2.2).length;
+    if (hot) warnings.push(`light: ${hot} light(s) with "intensity" over 2.2. Past about 1.8 a light only burns out the map under it; make it larger ("radius") or remove its neighbours instead.`);
+    {
+      const kinds = new Map();
+      for (const l of decorLights) if (l.kind) kinds.set(l.kind, (kinds.get(l.kind) || 0) + 1);
+      const top = [...kinds.entries()].sort((a, b) => b[1] - a[1])[0];
+      if (top && decorLights.length >= 8 && top[1] / decorLights.length > 0.6 && Math.max(...(baked.ambient)) < 215) warnings.push(`light: ${top[1]} of the ${decorLights.length} lights are the same thing ("${top[0]}"). A place lit by one kind of lamp looks built by a machine: let windows, doorways, signs, fires, screens, shop fronts or whatever this setting has carry part of the light, and keep the repeated lamp for the route. (references/map-recipes.md, "What gives light".)`);
+    }
     if (spec.sun && baked.sunCast === 0) warnings.push("light.sun: nothing on this map throws a shadow (no building, wall, tree or rock that blocks the way), so the sun has no visible direction here.");
     const name = `light_map${String(mapId).padStart(3, "0")}`;
     project.pendingImages = project.pendingImages || new Map();
@@ -1317,7 +1377,7 @@ function emitterLight(l, ex, ey) {
   const moved = l.dx !== undefined || l.dy !== undefined;
   const lifted = l.lift !== undefined;
   return {
-    x: ex + (l.dx || 0), y: ey + (l.dy || 0), exact: true, radius: l.radius, color: l.color, intensity: l.intensity, glow: l.glow, cone: l.cone,
+    x: ex + (l.dx || 0), y: ey + (l.dy || 0), exact: true, radius: l.radius, color: l.color, intensity: l.intensity, glow: l.glow, cone: l.cone, strip: l.strip,
     lift: l.lift, hx: lifted ? undefined : ex, hy: lifted ? undefined : ey, auto: !moved && !lifted,
   };
 }
