@@ -1085,7 +1085,10 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
     // light with no source.
     const spills = [];
     for (const l of decorLights) {
-      if (!l.auto) continue;
+      const moved = !l.auto;
+      if (moved && (l.strip !== undefined || l.cone || l.lift !== undefined || !Number.isFinite(l.x) || !Number.isFinite(l.y))) continue;
+      if (moved) { l.hx = l.x; l.hy = l.y; } // (its halo is where the light was put)
+      if (!Number.isFinite(l.hx) || !Number.isFinite(l.hy)) continue;
       const cx = Math.floor(l.hx), cy = Math.floor(l.hy);
       if (!inBounds(map, cx, cy) || wallGrid[cy * map.width + cx] !== 1) continue;
       const radius = Number(l.radius) || 4;

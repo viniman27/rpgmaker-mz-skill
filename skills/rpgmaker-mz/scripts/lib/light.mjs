@@ -270,6 +270,8 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
   let hasVeil = false;
   // Where one light reaches and how strongly: write(px, py, k, wm) for every lit pixel
   // (k = strength there, wm = how far its colour goes towards white near the source).
+  // what a wall cell is made of: its autotile kind (or its tile, for a pre-drawn one)
+  const matOf = (x, y) => { const id = x >= 0 && y >= 0 && x < map.width && y < map.height ? getTile(map, x, y, 0) : 0; return id >= TILE.A1 ? autotileKind(id) : -id; };
   const castPool = (L, write) => {
     // a source placed inside a wall (a wall lamp, a neon sign) shines from the face outwards
     const sgx = L.seg ? Math.abs(L.seg[0]) : 0, sgy = L.seg ? Math.abs(L.seg[1]) : 0, sg2 = sgx * sgx + sgy * sgy;
@@ -324,8 +326,9 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
             const cx = Math.floor(sx + ((tx - sx) * s) / steps), cy = Math.floor(sy + ((ty - sy) * s) / steps);
             const c = cell(cx, cy);
             if (c === 2) ok = false;
-            else if (state === "source-wall") state = c === 1 ? state : "open";
+            else if (state === "source-wall") { if (c !== 1) state = "open"; else if (matOf(cx, cy) !== matOf(ownX, ownY)) ok = false; }
             else if (state === "open") { if (c === 1) { state = "wall"; inX = cx; inY = cy; } }
+            else if (c === 1 && matOf(cx, cy) !== matOf(inX, inY)) ok = false;
             else if (c === 0) ok = false;
             // inside a wall face the light only climbs it: up from where it met the wall, a cell to either side
             else if (cy > inY || Math.abs(cx - inX) > 1 || inY - cy > 3) ok = false;
@@ -768,6 +771,14 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     w1 = outW;
   }
   const glow3 = hasGlow ? blur(glow, W, H, 3, soft, 1) : null;
+  if (glow3) {
+    // (kept where the glow was put on purpose: a sign or a lamp drawn on a roof)
+    for (let py = 0; py < H; py++) for (let px = 0; px < W; px++) {
+      if (grid[Math.floor(py / res) * map.width + Math.floor(px / res)] !== 2) continue;
+      const o = (py * W + px) * 3, own = Math.max(glow[o], glow[o + 1], glow[o + 2]) > 6 ? 1 : 0.25;
+      glow3[o] *= own; glow3[o + 1] *= own; glow3[o + 2] *= own;
+    }
+  }
 
   const occ = Math.max(0, Math.min(0.8, spec.occlusion ?? 0.22));
   // the ambient of every pixel: the map's, or its zone's, eased across half a tile
@@ -828,7 +839,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     const len = Math.max(0.3, Math.min(6, Number(s.length) || 1.4));
     sunDir = [ax, ay];
     const nightSun = lum(ambientHue) < 0.62;
-    castStrength = Math.max(0, Math.min(0.8, s.strength ?? (nightSun ? 0.14 : 0.42 + 0.1 * warmDay)));
+    castStrength = Math.max(0, Math.min(0.8, s.strength ?? (nightSun ? 0.14 : 0.42 + 0.2 * warmDay)));
     if (nightSun) castStrength = Math.min(castStrength, 0.2); // a moon shadow never competes with a lamp
     shine = Math.max(0, Math.min(0.4, s.shine ?? (nightSun ? 0.04 : 0.2)));
     shineColor = color(s.color ?? (warmDay > 0.5 ? [255, 208, 128] : [255, 230, 176]), "sun.color", PRESETS);
@@ -1152,7 +1163,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       if (m > 255) {
         R = (R * 255) / m; G = (G * 255) / m; B = (B * 255) / m;
       }
-      if (cast && cast[i] > 0) { const c = castStrength * cast[i]; R *= 1 - c; G *= 1 - c * 0.88; B *= 1 - c * 0.48; } // shade leans blue-violet, as open shade under a sky does
+      if (cast && cast[i] > 0) { const c = castStrength * cast[i]; R *= 1 - c * 0.96; G *= 1 - c * 0.95; B *= 1 - c * 0.8; } // shade leans blue-violet, as open shade under a sky does
       // Daylight has to be brighter than the art in the sun and darker in the shade, or the
       // map stays as flat as its tiles. The sunlit part gets a warm lift, a little uneven
       // (thin cloud, haze), and none of it falls in the cast shadows.
@@ -1164,7 +1175,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const add = shine * lit * (1 - 0.8 * pale);
         for (let c = 0; c < 3; c++) over[i * 3 + c] += shineColor[c] * add * roomFor(tileIndex, c, c === 0 ? R : c === 1 ? G : B);
         // the shade is lit by the sky: a little blue-violet light, where the sun gives none
-        const sky = cast ? cast[i] * castStrength * 0.2 : 0;
+        const sky = cast ? cast[i] * castStrength * 0.11 : 0;
         if (sky > 0) { over[i * 3] += 96 * sky; over[i * 3 + 1] += 112 * sky; over[i * 3 + 2] += 255 * sky; }
         hasOver = true;
       }
