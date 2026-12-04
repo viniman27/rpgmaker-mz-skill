@@ -426,12 +426,80 @@ commands.map = async (project, { pos, flags }) => {
     } catch (e) {
       throw new RmmzError(`Cannot read blueprint ${file}: ${e.message}`);
     }
-    const r = design.buildBlueprint(project, bp, { baseDir: path.dirname(file), state: flags.state || null });
+    let r = design.buildBlueprint(project, bp, { baseDir: path.dirname(file), state: flags.state || null });
     let image = null;
+    // A lit map is judged by its picture: its tone in numbers against hand-lit maps. The
+    // same ambient gives a readable night over bright art and a black screen over dark
+    // art, so the exposure is set from the result, the way a painter looks at the canvas.
+    let tone = null;
+    if (r.light) {
+      const render = await import("./lib/render.mjs");
+      const { toneStats, toneLine, toneReview } = await import("./lib/tone.mjs");
+      const { lightGrid } = await import("./lib/light.mjs");
+      const size = project.system.tileSize || 48;
+      const measure = () => {
+        const clean = render.renderMap(project, r.mapId, { grid: false, labels: false });
+        const map = project.map(r.mapId);
+        // judged on what the player looks at: floors and wall faces. On a dark map the ceiling between rooms is black by its own art and says nothing about the light.
+        const grid = lightGrid(map), dark = r.light.level < 0.62;
+        const stats = toneStats(clean.image, (x, y) => { const tx = Math.floor(x / size), ty = Math.floor(y / size); return tx < map.width && ty < map.height && !!map.data[ty * map.width + tx] && !(dark && grid[ty * map.width + tx] === 2); });
+        return { clean, stats };
+      };
+      let { clean, stats } = measure();
+      const kind = r.light.level >= 0.62 ? "day" : r.light.chosenDark ? "black" : "dark";
+      const given = bp.light && bp.light.exposure;
+      const stateLight = flags.state && bp.states && bp.states[flags.state] && bp.states[flags.state].light;
+      if (stats && given === undefined && !(stateLight && stateLight.exposure !== undefined)) {
+        let gA = 1, gG = 1;
+        for (let pass = 0; pass < 3; pass++) {
+          let a = 1, g = 1;
+          if (kind === "dark") {
+            if (stats.p50 < 0.25) a = Math.min(1.35, 0.29 / Math.max(0.05, stats.p50));
+            else if (stats.nearBlack > 0.14) a = 1.2;
+            if (stats.p95 < 0.46) g = Math.min(1.5, 0.52 / Math.max(0.1, stats.p95));
+          } else if (kind === "black") {
+            if (stats.nearBlack > 0.6) a = 1.25;
+            if (stats.p95 < 0.4) g = Math.min(1.5, 0.46 / Math.max(0.08, stats.p95));
+          } else if (stats.p95 < 0.8 && bp.light.sun) g = Math.min(1.4, 0.86 / Math.max(0.3, stats.p95));
+          if (a < 1.04 && g < 1.04) break;
+          gA *= a; gG *= g;
+          // never so far that the night becomes day: the lamps must stay brighter than the place
+          const cap = Math.max(1, Math.min(1.9, 0.56 / Math.max(0.05, r.light.level0 ?? r.light.level)));
+          if (gA > cap) { if (a > 1.04 && gA / a >= cap - 0.001 && g < 1.04) break; gA = cap; }
+          const exposure = { ambient: Math.round(gA * 100) / 100, glow: Math.round(gG * 100) / 100 };
+          const again = flags.state && bp.states ? { ...bp, states: { ...bp.states, [flags.state]: { ...bp.states[flags.state], light: { ...(bp.states[flags.state].light || {}), exposure } } } } : { ...bp, light: { ...bp.light, exposure } };
+          r = design.buildBlueprint(project, again, { baseDir: path.dirname(file), state: flags.state || null });
+          ({ clean, stats } = measure());
+        }
+        if (gA > 1.04 || gG > 1.04) r.notes.push(`exposure: set from the picture. The ambient was raised ${gA.toFixed(2)} times and the added light ${gG.toFixed(2)} times, because over this art the plan's own levels came out too dark. To keep them as written, say "exposure": false in "light"; to fix these, "exposure": { "ambient": ${gA.toFixed(2)}, "glow": ${gG.toFixed(2)} }.`);
+      }
+      if (stats) {
+        tone = { ...stats, kind, line: toneLine(stats), warnings: toneReview(stats, kind) };
+        r.notes.push(`tone (${kind === "day" ? "day" : kind === "black" ? "dark on purpose" : "dark"} map): ${tone.line}.`);
+        for (const w of tone.warnings) r.warnings.push(w);
+      }
+      if (flags["light-debug"]) {
+        const png = await import("./lib/png.mjs");
+        const im = clean.image;
+        r.light.sources.forEach((src, k) => {
+          const col = [255, 255, 0, 255];
+          const px = Math.round(src.x * size), py = Math.round(src.y * size), hx = Math.round(src.hx * size), hy = Math.round(src.hy * size), rad = Math.round(src.radius * size);
+          // the pool: a ring of dots; the emitter: a small box; a line between them when they differ
+          for (let a = 0; a < 360; a += 6) im.fill(px + Math.round(Math.cos((a * Math.PI) / 180) * rad), py + Math.round(Math.sin((a * Math.PI) / 180) * rad), 2, 2, col);
+          im.outline(hx - 5, hy - 5, 10, 10, [255, 60, 60, 255]);
+          const steps = Math.max(1, Math.round(Math.hypot(px - hx, py - hy) / 4));
+          for (let t = 0; t <= steps; t++) im.fill(Math.round(hx + ((px - hx) * t) / steps), Math.round(hy + ((py - hy) * t) / steps), 2, 2, [255, 60, 60, 255]);
+          im.text(String(k + 1), px + 4, py + 4, [255, 255, 0, 255]);
+        });
+        png.writePng(path.resolve(String(flags["light-debug"])), im);
+        r.notes.push(`light debug picture: ${flags["light-debug"]} (yellow ring = how far each light reaches, red box = where its halo sits, numbered as below).`);
+        r.notes.push("lights: " + r.light.sources.map((src, k) => `${k + 1} ${src.what} at (${src.x.toFixed(1)},${src.y.toFixed(1)}) r${src.radius.toFixed(1)}`).join("; "));
+      }
+    }
     if (flags.render) image = (await renderTo(r.mapId, flags.render, { grid: !flags["no-grid"], labels: !flags["no-labels"] })) && flags.render;
     const check = design.reachability(project, r.mapId, bp.entry ? { from: bp.entry } : {});
     const res = commit(project, flags);
-    if (flags.json) return { ...r, render: image, reachability: { starts: check.starts, unreachable: check.unreachable, isolated: check.isolated }, ...res };
+    if (flags.json) return { ...r, tone, render: image, reachability: { starts: check.starts, unreachable: check.unreachable, isolated: check.isolated }, ...res };
     out(`Map #${r.mapId} ${r.created ? "created" : "rebuilt"}: ${r.width}x${r.height}, ${r.shadows} shadow tile(s), ${r.decor.length} decoration event(s)${r.decorRemoved ? ` (${r.decorRemoved} old one(s) replaced)` : ""}.`);
     for (const w of r.warnings) out(`  WARNING ${w}`);
     for (const n of r.notes || []) out(`  NOTE ${n}`);
@@ -1990,7 +2058,7 @@ Change (all accept --dry-run; every write is backed up under .rmmz-backups/)
   db add <kind> [--from id] [field=value ...] | db set <kind> <id> field=value ... [--create]
   map new --name N [--width 17 --height 13 --tileset 1 --parent id --fill tileId]
   map resize <id> <w> <h> [--offset dx,dy] | map paint <id> <1-4|shadow|region> <x0,y0> <x1,y1> <tileId>
-  map build <blueprint.json> [--state name --render file.png --no-grid --no-labels]    build a map from a text plan (references/map-design.md)
+  map build <blueprint.json> [--state name --render file.png --no-grid --no-labels --light-debug file.png]    build a map from a text plan (references/map-design.md)
   map register <id> [--name N --parent id]            add a MapNNN.json that is missing from the map list
   map copy <src> <x0,y0> <x1,y1> <dst> <x,y> [--from project|Map.json] | map shadows <id>
   tileset add --name N --A2 file --A4 file --B file ... [--flags-from id]

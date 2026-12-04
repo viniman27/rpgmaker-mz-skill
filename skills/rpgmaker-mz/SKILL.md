@@ -191,7 +191,7 @@ You can build maps, including with a tileset the user hands you, but only by loo
    out.png` turns it into tiles with autotile borders and wall shadows, and renders
    the result. A finished map can be exported as ground and overlay
    pictures to paint over and be shown from them (`rmmz map layers`, "Painted maps" in
-   `references/map-recipes.md`). Light is part of the plan: `"light"` goes on the lamps, signs and windows that emit it (a light with no visible source is refused) and the build bakes
+   `references/map-recipes.md`). Light is part of the plan: `"light"` goes on the lamps, signs and windows that emit it (a light with no visible source is refused), the build measures the picture's tone against hand-lit maps and sets the exposure from it, and it bakes
    light and darkness with walls stopping it. Several connected maps (a street and its interiors) go in one world
    plan: `rmmz world build plan.json` builds them and links their doors in pairs.
 3. Open the render, fix what is wrong, build again. Then `rmmz map check <id>` for

@@ -657,14 +657,15 @@ test("light: zones, windows in any wall, shadows of objects, emitters on walls, 
     fs.writeFileSync(path.join(root, "z.json"), JSON.stringify(bp));
     let cli = rmmz(root, "map", "build", path.join(root, "z.json"));
     assert.equal(cli.status, 0, cli.stderr + cli.stdout);
-    assert.match(cli.stdout, /1 source\(s\).*1 zone\(s\)/);
+    assert.match(cli.stdout, /2 source\(s\).*1 zone\(s\)/); // the lamp on its wall, and its spill on the floor
+    assert.match(cli.stdout, /tone \(dark map\): levels \d+\/\d+\/\d+%/);
     const map = new Project(root).map(3);
     const at = (im, r, x, y, c = 0) => im.data[(Math.floor(y * r) * im.width + Math.floor(x * r)) * 4 + c];
 
     // a zone has its own ambient
     const z = bakeLight(map, { ambient: "interior", occlusion: 0, zones: [{ x: 11, y: 8, w: 8, h: 6, ambient: "cellar" }] });
     assert.equal(at(z.image, z.resolution, 5.5, 12.5), 176);
-    assert.equal(at(z.image, z.resolution, 14.5, 12.5), 92);
+    assert.equal(at(z.image, z.resolution, 14.5, 12.5), 104);
     // daylight through the door in the bottom wall falls up into the room
     const door = bakeLight(map, { ambient: "dark", occlusion: 0, bounce: 0, windows: [{ x: 4, y: 14, width: 2, dir: "up", length: 3, skew: 0, source: false }] });
     assert.ok(at(door.image, door.resolution, 4.5, 12.5) > 105, "lit in front of the door");
@@ -672,7 +673,7 @@ test("light: zones, windows in any wall, shadows of objects, emitters on walls, 
     assert.throws(() => bakeLight(map, { windows: [{ x: 5, y: 9, dir: "sideways" }] }), /down, up, left, right/);
     // a solid object throws a shorter shadow than a wall, and only on the ground
     const sun = bakeLight(map, { ambient: "day", occlusion: 0, sun: { angle: 90, length: 2, strength: 0.4 } }, { solid: (x, y) => x === 15 && y === 11 });
-    assert.ok(at(sun.image, sun.resolution, 15.5, 12.3) < 235 && at(sun.image, sun.resolution, 15.5, 13.6) === 255);
+    assert.ok(at(sun.image, sun.resolution, 15.5, 12.3) < 235 && at(sun.image, sun.resolution, 15.5, 14.6) === 255);
     assert.ok(sun.sunCast > 0);
     // strong light is brighter than the map's own colours: the rest goes to the added picture
     const strong = bakeLight(map, { ambient: "night", lights: [{ x: 5, y: 12, radius: 4, intensity: 1.8, glow: 0 }] });
@@ -681,7 +682,7 @@ test("light: zones, windows in any wall, shadows of objects, emitters on walls, 
     // the review follows the way from the entry to a way out, and "dark" marks what is meant
     bp.events.push({ name: "far_door", x: 14, y: 12, trigger: "playerTouch", transferTo: [1, 2, 2, "down"] });
     bp.decor.push(...[[2, 10], [3, 10], [2, 11], [3, 11]].map(([x, y], i) => ({ name: "candle" + i, x, y, tile: "lamp", through: true, light: { color: "candle", radius: 1.2 } })));
-    bp.light = { ambient: "interior_night" };
+    bp.light = { ambient: "interior_night", exposure: false }; // the plan's own levels, not ones set from the picture
     delete bp.rooms[1].ambient;
     fs.writeFileSync(path.join(root, "z.json"), JSON.stringify(bp));
     cli = rmmz(root, "map", "build", path.join(root, "z.json"));
