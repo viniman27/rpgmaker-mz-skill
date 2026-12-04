@@ -1035,7 +1035,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     return n > 4 && sat > 0.3 ? [v[0] / n, v[1] / n, v[2] / n, smooth((sat - 0.3) / 0.15)] : null;
   })();
   // how much of an addition a channel can still take over this cell's ground at this light level (0-1)
-  const roomFor = (px, py, c, level) => (albedo && albedo.length === map.width * map.height * 3 ? smooth((238 - (between(albedo, px, py, c) * Math.min(255, level)) / 255) / 70) : 1);
+  const roomFor = (px, py, c, level) => (albedo && albedo.length === map.width * map.height * 3 ? smooth((222 - (between(albedo, px, py, c) * Math.min(255, level)) / 255) / 80) : 1);
   // how the full colour of the ambient differs from its neutralised form, per channel
   const hueBack = gradeOn && albedo && albedo.length === map.width * map.height * 3 ? [ambientHue[0] / Math.max(1, ambient[0]), ambientHue[1] / Math.max(1, ambient[1]), ambientHue[2] / Math.max(1, ambient[2])] : null;
   const img = new Image(W, H);
