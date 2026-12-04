@@ -956,8 +956,8 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     };
     for (const L of lights) {
       const hx = L.hx ?? L.x, hy = L.hy ?? L.y - L.lift;
-      if (L.seg) { const n = Math.max(1, Math.ceil(Math.hypot(L.seg[0], L.seg[1]) * 2)); for (let j = -n; j <= n; j++) stamp(hx + (L.seg[0] * j) / n, hy + (L.seg[1] * j) / n, 1.3); }
-      else stamp(hx, hy, 1.6);
+      if (L.seg) { const n = Math.max(1, Math.ceil(Math.hypot(L.seg[0], L.seg[1]) * 2)); for (let j = -n; j <= n; j++) stamp(hx + (L.seg[0] * j) / n, hy + (L.seg[1] * j) / n, 1.0); }
+      else stamp(hx, hy, 1.15);
       if (L.paneBox) stamp(L.paneBox[0] + L.paneBox[2] / 2, L.paneBox[1] + L.paneBox[3] / 2, 1.2 + Math.max(L.paneBox[2], L.paneBox[3]) / 2);
     }
   }
@@ -1075,7 +1075,8 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       const q = v => Math.max(0, Math.min(255, Math.abs(v - Math.round(v)) > 0.02 ? v + dth : v));
       img.data[i * 4] = q(R); img.data[i * 4 + 1] = q(G); img.data[i * 4 + 2] = q(B); img.data[i * 4 + 3] = 255;
       // the same picture with the pools taken out: shade, shadows and the lit emitters themselves stay
-      if (upperImg) { const own = ownLight[i]; upperImg.data[i * 4] = q(R * (pool0[0] + (1 - pool0[0]) * own)); upperImg.data[i * 4 + 1] = q(G * (pool0[1] + (1 - pool0[1]) * own)); upperImg.data[i * 4 + 2] = q(B * (pool0[2] + (1 - pool0[2]) * own)); upperImg.data[i * 4 + 3] = 255; }
+      // (daylight through a window or a door falls on a pillar as it does on the floor: only lamp pools are taken out)
+      if (upperImg) { const own = Math.max(ownLight[i], Math.min(1, skyW[i] * 2.5)); upperImg.data[i * 4] = q(R * (pool0[0] + (1 - pool0[0]) * own)); upperImg.data[i * 4 + 1] = q(G * (pool0[1] + (1 - pool0[1]) * own)); upperImg.data[i * 4 + 2] = q(B * (pool0[2] + (1 - pool0[2]) * own)); upperImg.data[i * 4 + 3] = 255; }
       const t = Math.floor(py / res) * map.width + Math.floor(px / res);
       tileLight[t] += cov / (res * res);
     }

@@ -446,7 +446,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
         carriers.push({ name: `${typeof o.tile === "string" ? o.tile : "object"}_light_${o.x}_${o.y}`, x: ix, y: iy, carrier: true, through: true, priority: "below", kind: String(o.tile),
           light: { ...l, strip: wide, dx: (l.dx || 0) + off[0], dy: (l.dy || 0) + off[1], halo: l.lift !== undefined ? undefined : (l.halo ? [l.halo[0] + off[0], l.halo[1] + off[1]] : off) } });
       } else {
-        const pane = l.pane ?? (/win|glass|pane/i.test(String(o.tile)) && artLuminance(project, tileset, t) < 105 ? 0.5 : 0);
+        const pane = l.pane ?? (/win|glass|pane/i.test(String(o.tile)) && artLuminance(project, tileset, t) < 130 ? 0.38 : 0);
         decorLights.push({ ...emitterLight({ ...l, strip: wide }, o.x + t.w / 2, o.y + t.h / 2), kind: String(o.tile), pane: pane === true ? 0.6 : Number(pane) || 0, paneBox: [o.x, o.y, t.w, t.h] });
       }
     }

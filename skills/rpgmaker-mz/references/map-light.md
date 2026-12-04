@@ -385,7 +385,7 @@ with `"intensity": 1.8` that is seen from far.
   each emitter's own light kept, so the head of a lamp post stays lit (a third picture,
   `light_mapNNN_upper.png`, and `<lightmap-upper:...>` in the map note). A lantern lights
   the grass and not the crown over it, and the static render shows the same. A window
-  that carries a `"light"` and whose glass is drawn dark gets its panes lit (`"pane": 0.5`;
+  that carries a `"light"` and whose glass is drawn dark gets its panes lit (`"pane": 0.38`;
   0 for none, up to 1). `"layered": false` in `light` goes back to one picture over everything, with
   those cells taking under half of the pool instead.
 - **Each kind of fixture spreads its light its own way** (`"profile"`). The build picks
