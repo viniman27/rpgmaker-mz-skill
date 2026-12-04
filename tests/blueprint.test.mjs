@@ -447,7 +447,7 @@ test("baked light: sources, walls that stop them, the picture and the map tag", 
     fs.writeFileSync(path.join(root, "lit.json"), JSON.stringify(bp));
     const cli = rmmz(root, "map", "build", path.join(root, "lit.json"), "--render", path.join(root, "lit.png"));
     assert.equal(cli.status, 0, cli.stderr + cli.stdout);
-    assert.match(cli.stdout, /light: 2 source\(s\) baked into img\/parallaxes\/light_map003\.png/);
+    assert.match(cli.stdout, /light: baked into img\/parallaxes\/light_map003\.png.* 2 source\(s\)/);
     assert.match(cli.stdout, /rmmz plugin helper RMMZ_LightLayer/);
     const p = new Project(root);
     const map = p.map(3);
@@ -537,7 +537,7 @@ test("moving lights: flicker on a decoration and a light the player carries", ()
     assert.equal(cli.status, 0, cli.stderr + cli.stdout);
     const map = new Project(root).map(3);
     assert.match(map.note, /<lightmap:light_map003> <lightmap-glow:light_map003_glow> <light-player:2\.5,#d6e4ff> <light-player-switch:2>/);
-    assert.match(map.events.find(e => e && e.name === "brazier").note, /<light:2\.2,#ff8c30,flicker>/);
+    assert.match(map.events.find(e => e && e.name === "brazier").note, /<light:2\.2,#ff7c26,flicker,0\.35>/);
     bp.light.player = { radius: 0 };
     fs.writeFileSync(path.join(root, "lit.json"), JSON.stringify(bp));
     assert.notEqual(rmmz(root, "map", "build", path.join(root, "lit.json")).status, 0);
@@ -602,12 +602,18 @@ test("baked light: glow picture, window light, shafts, haze, canopy shadow, wall
     // a lamp alone: a halo in the glow picture at the source, none far away
     const lamp = bakeLight(map, { ambient: "dark", lights: [{ x: 5, y: 12, radius: 4 }] });
     assert.ok(at(lamp.glow, lamp.resolution, 5.5, 12.5) > 60 && at(lamp.glow, lamp.resolution, 9.5, 12.5) === 0);
-    assert.equal(at(lamp.glow, lamp.resolution, 5.5, 14.2), 0, "the halo is tight: nothing two tiles away");
+    assert.ok(at(lamp.glow, lamp.resolution, 5.5, 14.2) < 30, "the halo is tight: little two tiles away");
     // "lift" puts the halo on the lamp's head, above the ground it lights; no visible source, no halo
     const tall = bakeLight(map, { ambient: "dark", lights: [{ x: 5, y: 13, radius: 4, lift: 2 }] });
-    assert.ok(at(tall.glow, tall.resolution, 5.5, 11.5) > 60 && at(tall.glow, tall.resolution, 5.5, 13.5) < 30);
-    assert.equal(bakeLight(map, { ambient: "dark", lights: [{ x: 5, y: 12, source: false }] }).glow, null);
-    assert.equal(bakeLight(map, { ambient: "dark", lights: [{ x: 5, y: 12, glow: 0 }] }).glow, null);
+    assert.ok(at(tall.glow, tall.resolution, 5.5, 11.5) > 60 && at(tall.glow, tall.resolution, 5.5, 13.5) < 55);
+    const noHalo = spec => { const g = bakeLight(map, spec).glow; return !g || at(g, lamp.resolution, 5.5, 12.5) < at(lamp.glow, lamp.resolution, 5.5, 12.5) * 0.6; };
+    assert.ok(noHalo({ ambient: "dark", lights: [{ x: 5, y: 12, source: false }] }), "no visible source, no halo");
+    assert.ok(noHalo({ ambient: "dark", lights: [{ x: 5, y: 12, glow: 0 }] }), "glow 0, no halo");
+    // light takes the place of the ambient: a lit spot is under daylight and coloured, not white
+    const pool = bakeLight(map, { ambient: "night", occlusion: 0, lights: [{ x: 5, y: 12, radius: 4, color: "sodium" }] }).image;
+    const o = (Math.floor(12.5 * lamp.resolution) * pool.width + Math.floor(5.5 * lamp.resolution)) * 4;
+    const o1 = o + lamp.resolution * 4; // a tile to the right of the lamp
+    assert.ok(pool.data[o1] > 160 && pool.data[o1] < 230 && pool.data[o1 + 2] < pool.data[o1] - 25, "a sodium pool is warm and below white");
     // wall shadow: the floor right under a wall is darker than the middle of the room
     const plain = bakeLight(map, { ambient: "interior" });
     assert.ok(at(plain.image, plain.resolution, 5.5, 10.1) < at(plain.image, plain.resolution, 5.5, 12.6));
@@ -632,6 +638,60 @@ test("baked light: glow picture, window light, shafts, haze, canopy shadow, wall
     for (let i = 0; i < dp.image.data.length; i += 4) { if (dp.image.data[i] < 200) dark++; else light++; }
     assert.ok(dark > 100 && light > dark, "some shade, mostly light");
     assert.match(rmmz(root, "map", "build", (fs.writeFileSync(path.join(root, "bad.json"), JSON.stringify({ ...bp, light: { ambiant: "day" } })), path.join(root, "bad.json"))).stderr, /unknown key "ambiant"/);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("light: zones, windows in any wall, shadows of objects, emitters on walls, the route review", async () => {
+  const root = makeProject();
+  try {
+    paint(root);
+    const { bakeLight } = await import("../skills/rpgmaker-mz/scripts/lib/light.mjs");
+    const bp = structuredClone(ROOMS);
+    bp.entry = [4, 13];
+    // a lamp declared on a wall object lights the floor in front of the wall
+    bp.objects[1].light = { color: "warm", radius: 3 };
+    bp.rooms[1].ambient = "cellar";
+    bp.light = { ambient: "interior_night" };
+    fs.writeFileSync(path.join(root, "z.json"), JSON.stringify(bp));
+    let cli = rmmz(root, "map", "build", path.join(root, "z.json"));
+    assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+    assert.match(cli.stdout, /1 source\(s\).*1 zone\(s\)/);
+    const map = new Project(root).map(3);
+    const at = (im, r, x, y, c = 0) => im.data[(Math.floor(y * r) * im.width + Math.floor(x * r)) * 4 + c];
+
+    // a zone has its own ambient
+    const z = bakeLight(map, { ambient: "interior", occlusion: 0, zones: [{ x: 11, y: 8, w: 8, h: 6, ambient: "cellar" }] });
+    assert.equal(at(z.image, z.resolution, 5.5, 12.5), 176);
+    assert.equal(at(z.image, z.resolution, 14.5, 12.5), 92);
+    // daylight through the door in the bottom wall falls up into the room
+    const door = bakeLight(map, { ambient: "dark", occlusion: 0, bounce: 0, windows: [{ x: 4, y: 14, width: 2, dir: "up", length: 3, skew: 0, source: false }] });
+    assert.ok(at(door.image, door.resolution, 4.5, 12.5) > 105, "lit in front of the door");
+    assert.equal(at(door.image, door.resolution, 4.5, 10.2), 70, "not beyond its length");
+    assert.throws(() => bakeLight(map, { windows: [{ x: 5, y: 9, dir: "sideways" }] }), /down, up, left, right/);
+    // a solid object throws a shorter shadow than a wall, and only on the ground
+    const sun = bakeLight(map, { ambient: "day", occlusion: 0, sun: { angle: 90, length: 2, strength: 0.4 } }, { solid: (x, y) => x === 15 && y === 11 });
+    assert.ok(at(sun.image, sun.resolution, 15.5, 12.3) < 235 && at(sun.image, sun.resolution, 15.5, 13.6) === 255);
+    assert.ok(sun.sunCast > 0);
+    // strong light is brighter than the map's own colours: the rest goes to the added picture
+    const strong = bakeLight(map, { ambient: "night", lights: [{ x: 5, y: 12, radius: 4, intensity: 1.8, glow: 0 }] });
+    assert.ok(strong.glow && at(strong.glow, strong.resolution, 6.5, 12.5) > 20, "intensity above 1 shows");
+
+    // the review follows the way from the entry to a way out, and "dark" marks what is meant
+    bp.events.push({ name: "far_door", x: 14, y: 12, trigger: "playerTouch", transferTo: [1, 2, 2, "down"] });
+    bp.decor.push(...[[2, 10], [3, 10], [2, 11], [3, 11]].map(([x, y], i) => ({ name: "candle" + i, x, y, tile: "lamp", through: true, light: { color: "candle", radius: 1.2 } })));
+    bp.light = { ambient: "interior_night" };
+    delete bp.rooms[1].ambient;
+    fs.writeFileSync(path.join(root, "z.json"), JSON.stringify(bp));
+    cli = rmmz(root, "map", "build", path.join(root, "z.json"));
+    assert.equal(cli.status, 0, cli.stderr + cli.stdout);
+    assert.match(cli.stdout, /on the way from the entry to "far_door" there are \d+ tiles in a row with no light/);
+    assert.match(cli.stdout, /way\(s\) out with no light on them: .*"far_door"/);
+    bp.light.dark = [[0, 0, 20, 15]];
+    fs.writeFileSync(path.join(root, "z.json"), JSON.stringify(bp));
+    cli = rmmz(root, "map", "build", path.join(root, "z.json"));
+    assert.doesNotMatch(cli.stdout, /no light on the|with no light/);
   } finally {
     cleanup(root);
   }

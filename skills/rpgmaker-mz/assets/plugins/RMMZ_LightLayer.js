@@ -38,6 +38,7 @@
  *   <light:2>                   the event is a light with a radius of 2 tiles
  *   <light:2,#ff963c>           with a colour
  *   <light:2,#ff963c,flicker>   that flickers like a flame
+ *   <light:2,#ff963c,flicker,0.5>   a number from 0 to 1 sets its strength
  *
  * Event lights follow the event and go out when it has no active page or is
  * erased. Moving lights are round and are not stopped by walls: keep them
@@ -79,7 +80,10 @@
         return {
             radius: radius,
             tint: hex ? parseInt(hex.slice(1), 16) : 0xffd696,
-            flicker: parts.includes("flicker")
+            flicker: parts.includes("flicker"),
+            // a number from 0 to 1 after the colour: how strong the glow is. A flame's
+            // glow sits on a baked pool and only makes it tremble, so it is weak.
+            strength: (parts.slice(1).map(Number).find(n => n > 0 && n <= 1)) || (parts.includes("flicker") ? 0.35 : 0.8)
         };
     };
 
@@ -100,13 +104,13 @@
             return;
         }
         let size = spec.radius * 2 * $gameMap.tileWidth();
-        let alpha = 1;
+        let alpha = spec.strength;
         // (a test tool taking pictures sets __rmmzStill so every screen is lit alike)
         if (spec.flicker && !window.__rmmzStill) {
             const t = Graphics.frameCount + sprite._phase;
             const n = Math.sin(t * 0.21) * 0.5 + Math.sin(t * 0.37 + 1.3) * 0.3 + Math.sin(t * 0.93) * 0.2;
             size *= 1 + n * 0.06;
-            alpha = 0.86 + n * 0.14;
+            alpha = spec.strength * (0.8 + n * 0.2);
         }
         sprite.x = x;
         sprite.y = y;
@@ -225,7 +229,7 @@
             placeGlow(sprite, event.screenX(), event.screenY() - th / 2, on);
         }
         if (layer._playerGlow) {
-            const on = !layer._playerSwitch || $gameSwitches.value(layer._playerSwitch);
+            const on = (!layer._playerSwitch || $gameSwitches.value(layer._playerSwitch)) && !$gamePlayer.isTransparent();
             placeGlow(layer._playerGlow, $gamePlayer.screenX(), $gamePlayer.screenY() - th / 2, on);
         }
     };

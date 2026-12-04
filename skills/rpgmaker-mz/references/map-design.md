@@ -378,7 +378,7 @@ first build as finished, and do not hide the weaknesses.
 | `new` | `{ name, tileset, parent, displayName }` to create a map instead |
 | `size` | `[width, height]`: lets `rows` be left out when the plan is given by `rooms` |
 | `ceiling` | Ground tile that fills everything outside the rooms |
-| `light` | `{ ambient, sun, shafts, haze, dapple, occlusion, vignette, variable, player, lights, windows }`; lights and window light are normally declared on their emitter with `"light"` / `"window"` on an `objects` or `decor` entry: baked light and darkness with walls stopping it (`map-recipes.md`); decor entries take `light` too |
+| `light` | `{ ambient, sun, shafts, haze, dapple, zones, ceiling, occlusion, bounce, dark, vignette, variable, player, lights, windows }`; lights and window light are normally declared on their emitter with `"light"` / `"window"` on an `objects` or `decor` entry: baked light and darkness with walls stopping it (`map-recipes.md`); decor entries take `light` too |
 | `rooms` | `[{ name, x, y, w, h, wall, wallHeight, floor, overlay, region }]`: wall face and floor rectangles (`map-recipes.md`) |
 | `doors` | `[{ type: "bottom"\|"side"\|"back", x, y, width\|height, floor, mat, sheet, ... }]`: carved openings (`map-recipes.md`) |
 | `flags` | `{ block: [...], star: [...], pass: [...], counter: [...] }` by tile name, id or `"34-39"`: passability applied before building |
@@ -416,7 +416,7 @@ rmmz map paint ...                       single tiles and rectangles (maps-and-t
 ```
 
 - `map render` is a static picture: tiles, shadows, parallax, each event's first page.
-  It does not show pictures, tints, lighting or anything a plugin draws; for those use
+  It shows baked light; it does not show pictures, tints, live glows (flames, the player's light) or anything else a plugin draws; for those use
   `rmmz playtest --map <id>,x,y --screenshot`. Use `--grid` while placing things and a
   plain render to judge the look.
 - `map copy` is the stamp tool: reuse a room, a shop counter or a street corner from

@@ -651,7 +651,7 @@ commands.map = async (project, { pos, flags }) => {
     if (flags.json) return data;
     out(`${file}: map #${mapId}, ${r.width}x${r.height} tiles, image ${r.image.width}x${r.image.height}px.`);
     for (const m of [...r.missing, ...r.notes]) out(`  NOTE ${m}`);
-    out("Static render of tiles, shadows, parallax and each event's first page. Pictures, lighting and plugin layers only show in `rmmz playtest --screenshot`.");
+    out("Static render of tiles, shadows, parallax, baked light and each event's first page. Pictures, live glows (flames, the player's light) and other plugin layers only show in `rmmz playtest --screenshot`.");
     return;
   }
   if (sub === "tile") {

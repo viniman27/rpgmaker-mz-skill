@@ -276,27 +276,51 @@ rmmz map build plan.json --render out.png
   | Underground, water | `cave`, `cellar`, `underwater` |
   | On purpose only | `dark`, `horror`: under 30% of daylight, and the build says so |
 
-  The fewer lamps a map has, the brighter its ambient must be: a forest with no lamp
-  takes `moonlight`, a market full of them can take `night`.
+  The fewer lamps a map has, the brighter its ambient must be: a field with no lamp
+  takes `moonlight`, a market full of them can take `night`; `forest_night` is bluer and
+  a little darker, for woods lit by one fire. The build prints the level as a share of
+  daylight ("ambient [108,126,182] (48% of daylight)"): night sits at 40-55%, a dim
+  interior at 40-50%, a cave near 40%.
+- **A room with its own level**: `"ambient"` on a `rooms` entry (a storeroom at
+  `"cellar"` beside a hall at `"tavern"`), or `"zones": [{ "x", "y", "w", "h", "ambient" }]`
+  in `light` for any rectangle. `"ceiling": 0.75` puts ceilings and the rock mass of a
+  cave under the ambient level, so floor and mass are told apart in the dark.
 - **Declare a light on the thing that emits it.** `"light"` on an `objects` entry or a
   decoration makes that lamp, sign, screen, lit shop window or fire the source: the
   light starts at its middle and cannot drift away from it. Keys: `radius` in tiles
   (default 4), `color` (below, or `[r, g, b]`), `intensity` (default 1), `dx`/`dy` to
-  move the lit spot (a shop window lights the pavement in front of it: `"dy": 1`).
+  move the pool only: the halo stays on the object (a shop window lights the pavement
+  in front of it with `"dy": 1` and still glows itself). The light of a multi-tile
+  object starts at the middle of its tiles; of a decoration, at its cell. A lamp or a
+  lit window **on a wall face** needs no `dy`: its pool falls on the floor in front of
+  the wall by itself.
+- **A lit window on a facade** (a house at night) is a light on the window object:
+  `{ "tile": "window", "x": 12, "y": 6, "light": { "color": "warm", "radius": 2.5, "glow": 0.5 } }`.
+  The pane glows and a soft pool lies on the ground under the wall. (`"window"`, below,
+  is the opposite case: outside light falling into a room.)
 - **Colour follows the emitter.** Name the light after what it is and the colour is
   right: `candle`, `fire`/`torch`, `lantern`, `warm`/`lamp`/`tungsten` (a filament bulb),
   `sodium` (the orange street lamp), `halogen`; `white`, `cold`, `fluorescent`, `mercury`
   (greenish street lamp), `led`, `screen`; `sun`, `golden_sun`, `moon`; neon and signs
   `pink`, `magenta`, `purple`, `blue`, `cyan`, `teal`, `green`, `lime`, `red`, `amber`,
   `yellow`. Near its source a coloured light goes towards white by itself and shows its
-  colour in the falloff, as real lamps and neon do. Typical radius: candle 1.5 tiles,
-  torch or lantern 2.5-3, room lamp 4, street lamp 5-6.
+  colour in the falloff, as real lamps and neon do. Typical radius: candle 2-2.5 tiles,
+  torch or lantern 3, room lamp 4, street lamp 5-6, a fireplace or campfire 5-6.
 - Each light has two parts: the **pool** on the ground and walls, and a small **halo** on
   the emitter itself (`"glow"`, 0 to 1, default 0.4), which is what makes a lamp look
   lit instead of the floor merely less dark. For a lamp on a pole they are in different
   places: put `x`,`y` (or `dx`,`dy`) on the ground under the lamp and give `"lift"`, the
-  height of the lamp head in tiles; the halo goes up to the head and the pool stays at
-  its foot. `"cone": { "angle": 90, "spread": 70 }` turns a light into a spot (angle in
+  height of the lamp head in tiles above that spot; the halo goes up to the head and
+  the pool stays at its foot (a three-tile lamp post as an object: `"dy": 1, "lift": 2`).
+- **What a pool looks like.** Where light reaches, the map takes the light's level and
+  a warm or cool white of its colour instead of the ambient: bright near the lamp,
+  fading into the night at the rim, never brighter than about 80% of daylight. So a lit
+  square at night is not a patch of noon. `intensity` above 1 widens the bright part and
+  adds a brighter heart on top; to make one light the focus of a screen, give it both a
+  larger `radius` and `intensity` 1.3-1.8.
+- `"flicker": true` on a flame adds a small live glow that trembles on top of the baked
+  pool (`"flicker": { "strength": 0.35, "radius": 2 }` to tune it). It shows only in the
+  game: judge flames and the player's light in a playtest picture, not in the render. `"cone": { "angle": 90, "spread": 70 }` turns a light into a spot (angle in
   degrees: 0 right, 90 down).
 - `light.lights` (`[{ x, y, radius, color, ... }]`, a whole number is the centre of that
   tile) is for the rare emitter that is neither an object nor a decoration, such as a
@@ -327,18 +351,20 @@ rmmz map build plan.json --render out.png
   the ways in and out and the doors that matter, because players walk towards light;
   (2) the place the eye should go, with the strongest light of the screen, about three
   to five times the level around it; (3) the route between those, with pools that
-  reach each other: lamps no further apart than 1.6 times their radius, which is 8 to
-  10 tiles for street lamps; two weak lamps do more than one strong one; (4) only then
+  reach each other: lamps about 1.2 times their radius apart (6 tiles for street lamps
+  of radius 5; a pool is clearly bright out to about 0.6 of its radius); two weak lamps
+  do more than one strong one; (4) only then
   the accents. A pair of lamps either side of a door or a statue frames it. Corners,
   dead ends and back alleys stay dark on purpose: darkness says "not this way".
 - Each pool also lifts its surroundings a little (`"bounce"`, default 0.3; 0 for hard
   pools on a stage or in a horror cellar), so neighbouring pools join instead of
   reading as separate discs.
 - **The build reviews a dark map** and warns about: an ambient under 30% of daylight;
-  the longest walk away from any light, with its coordinates; ways out with no light on
-  them; too little of the open area lit (about half for a town at night, a third for a
-  dungeon); more than three light colours. Treat each warning as a note from a
-  lighting artist: fix it or know why not.
+  a long run with no light on the way from the entry to a way out, with its
+  coordinates; ways out with no light on them; too little of the open area lit, or so
+  much that the dark does nothing; more than three light colours. Treat each warning as
+  a note from a lighting artist: fix it, or say it is meant with
+  `"dark": [[x, y, w, h], ...]` (side passages, a back door meant to be found).
 - The picture is saved as `img/parallaxes/light_mapNNN.png` and named in the map's note
   (`<lightmap:...>`). It is rebuilt on every build, and `rmmz map render` applies it, so
   the static render shows the lighting; the in-game picture confirms it.
@@ -377,11 +403,11 @@ baked into the two pictures (one multiplied, one added) and cost nothing at run 
 
 | Key | What it draws | Use it for |
 |---|---|---|
-| `"window"` on an object or decoration | The shape of that window thrown on the floor below it, with the bars of its panes: as wide as the window, starting at the foot of its wall. `length` how far it reaches (default 3), `skew` how much it leans (negative: to the left), `panes` `[columns, rows]` to match the window's art, `color`, `intensity`. (`light.windows: [{ x, y, width, ... }]` does the same by coordinate, and is refused where no window is drawn on the wall.) | Any room with a window in its back wall: sun by day (`sun`), moon by night (`moon`), the colour of the street's neon in a city. The strongest single cue that a room has an outside |
-| `sun` | The shadows that buildings and walls throw on open ground. `angle` is the way the light travels (90 straight down, 125 down and to the left), `length` in tiles (1 at noon, 2-3 late in the day), `strength` (default 0.32) | **Every outdoor map by day.** The direction of daylight is read from shadows, not from rays. One angle for the whole game world at a given hour |
-| `shafts` | A few short beams, each one a wedge that ends in a patch of light on the ground. `at`: `[[x, y], ...]`, the spots where the light lands; with `dapple` and no `at` they fall through the gaps of the canopy by themselves (`count`). `angle`, `length` (default 4.5 tiles), `width` (0.7), `intensity` (0.16; 0.1-0.25), `color` | Only where something lets a little light through and stops the rest: under a gap in the trees, a hole in a cave or ruin roof, a high window in a dusty hall. **Not on a street, a square or a field**: there is nothing to cut the light into beams, and the build refuses shafts with neither `at` nor `dapple`. Two or three places per map; more reads as an effect, not as light |
+| `"window"` on an object or decoration | The shape of that window thrown on the floor in front of it, with the bars of its panes: as wide as the window, starting at the foot of its wall, its edge softer the further it reaches. `length` how far (default 3), `skew` how much it leans sideways per tile of length (default 0.5, to the right; negative to the left; 0 straight), `panes` `[columns, rows]` to match the window's art, `color`, `intensity` (above 1 for hard sun), `dir` for a window in another wall: `down` (default, a back wall), `left`, `right`, `up`. Daylight through an open door in the bottom wall: `light.windows: [{ "x", "y", "width": 1, "dir": "up", "panes": [1, 1], "source": false }]`. (`light.windows: [{ x, y, width, ... }]` does the same by coordinate, and is refused where no window is drawn on the wall.) | Any room with a window in its back wall: sun by day (`sun`), moon by night (`moon`), the colour of the street's neon in a city. The strongest single cue that a room has an outside |
+| `sun` | The shadows that buildings and walls throw on open ground, and shorter ones from trees, rocks, tents and other solid objects. With `sun` the editor-style automatic wall shadows are left out (they always fall to the right); `"shadows": true` brings them back. `angle` is the way the light travels (90 straight down, 125 down and to the left), `length` in tiles (1 at noon, 2-3 late in the day), `strength` (default 0.32) | **Every outdoor map by day.** The direction of daylight is read from shadows, not from rays. One angle for the whole game world at a given hour |
+| `shafts` | Short beams, each a wedge that ends in a patch of light on the ground: one beam and a thinner one beside it per spot. `at`: `[[x, y], ...]`, the spots where the light lands (keep them two tiles or more clear of the wall behind, or there is no room for the beam); with `dapple` and no `at` they fall through the gaps of the canopy by themselves (`count`). `angle`, `length` (default 4.5 tiles), `width` (0.7), `intensity` (0.16; 0.1-0.25), `color` | Only where something lets a little light through and stops the rest: under a gap in the trees, a hole in a cave or ruin roof, a high window in a dusty hall. **Not on a street, a square or a field**: there is nothing to cut the light into beams, and the build refuses shafts with neither `at` nor `dapple`. Two or three places per map; more reads as an effect, not as light |
 | `haze` | A thin uneven veil of colour: `strength` 0.03-0.15, `color`, `scale` of the patches, `noise: false` for an even tint | Mist, dust, smoke, depth under water, the warm air of a tavern. Past 0.15 it washes the map out |
-| `dapple` | Patches of shade and flecks of sun on open ground: `strength`, `scale` (tiles), `sun` (the flecks) | Under trees. Not on streets or indoors |
+| `dapple` | Patches of shade and flecks of sun on the ground near trees: strongest beside them, fading in a clearing, none on the crowns or on water. `strength` (0.25-0.35), `scale` (tiles, default 1.25), `sun` (the flecks), `color` (`moon` for a wood at night) | Under trees. Not on streets or indoors |
 | `occlusion` | A soft shadow where walls meet the floor (default 0.22; 0 turns it off) | Leave it on: it is what seats walls on the ground |
 | `vignette` | Darker screen edges in game (0.2-0.4) | Interiors, caves, horror. Not shown in the static render or whole-map pictures |
 | `shimmer` | The added picture breathes slowly (on by default with shafts or haze; `false` to stop it) | |
@@ -398,10 +424,12 @@ Which effects go where:
 |---|---|---|
 | Street, town, field by day | a warm `ambient`, `sun` | shafts, haze, lamps that are off |
 | Street at night | `ambient` `moonlight`, lights on lamps, signs, shop windows; a thin `haze` | shafts, `sun`, pools with no lamp |
+| Dusk | `ambient` `dusk` or `evening`, `sun` with `length` 3 or more, the first lamps at `intensity` 0.6 | full-strength lamps, shafts |
 | Forest, garden | `ambient` `forest` or `golden`, `dapple`, `sun`, shafts through the canopy | lamps by day |
+| Forest at night | `ambient` `forest_night`, one fire or lantern, `dapple` with `"color": "moon"` | lamps along the path, `haze` over 0.03 |
 | Interior by day | `"window"` on each window (`sun`), a neutral `ambient` | lamps as bright as the windows |
 | Interior at night | lamps and screens, `"window"` in `moon` at low intensity, `vignette` | sunlight colours |
-| Cave, ruin, cellar | `ambient` `cave`, torches with `flicker`, shafts `at` each hole in the roof, `haze` | `sun`, `dapple` |
+| Cave, ruin, cellar | `ambient` `cave`, `"ceiling": 0.75`, torches with `flicker` on the main route only, shafts `at` each hole in the roof, `light.player` for the dark parts | `sun`, `dapple`, light in every passage |
 
 After the build, look at the picture and check each bright spot against this: can you
 point at what emits it? Does every window that has light on the floor exist on the
