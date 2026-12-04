@@ -705,7 +705,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     for (let t = 0; t < map.width * map.height; t++) { if (grid[t] !== 0) continue; const mx = Math.max(albedo[t * 3], albedo[t * 3 + 1], albedo[t * 3 + 2], 1); artSat += (mx - Math.min(albedo[t * 3], albedo[t * 3 + 1], albedo[t * 3 + 2])) / mx; n++; }
     artSat = n ? artSat / n : 0;
   }
-  const grade = spec.grade === false ? 0 : Math.max(0, Math.min(0.2, Number(spec.grade ?? (lum(ambient) < 0.62 ? 0.055 + 0.02 * smooth((artSat - 0.18) / 0.2) : 0.05 * warmDay))));
+  const grade = spec.grade === false ? 0 : Math.max(0, Math.min(0.2, Number(spec.grade ?? (lum(ambient) < 0.62 ? 0.055 + 0.02 * smooth((artSat - 0.18) / 0.2) : 0))));
   if (grade > 0) {
     const mx = Math.max(...ambientHue, 1), mn = Math.min(...ambientHue);
     // push the hue: what the veil adds is the ambient with its grey taken out
@@ -989,7 +989,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
   // (by default only under an open night sky, or a warm low sun: a cave, a tavern or a ship
   // keeps the colours of its own lamps and materials)
   const openNight = typeof spec.ambient === "string" && ["night", "moonlight", "forest_night", "snow_night", "neon_night", "outpost_night", "blue_hour", "evening"].includes(spec.ambient);
-  const fade = spec.fade === false ? 0 : Math.max(0, Math.min(0.7, Number(spec.fade ?? Math.max(openNight ? 0.4 * smooth((0.66 - lum(ambient)) / 0.2) : 0, 0.24 * warmDay))));
+  const fade = spec.fade === false ? 0 : Math.max(0, Math.min(0.7, Number(spec.fade ?? (openNight ? 0.5 * smooth((0.66 - lum(ambient)) / 0.2) : 0))));
   // per cell: what each channel of the ambient is multiplied by, and what the veil makes up
   let fadeM = null, fadeA = null;
   if (fade > 0 && albedo && albedo.length === map.width * map.height * 3) {
@@ -1010,6 +1010,12 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     const x0 = Math.floor(gx), y0 = Math.floor(gy), fx = gx - x0, fy = gy - y0, x1 = Math.min(map.width - 1, x0 + 1), y1 = Math.min(map.height - 1, y0 + 1);
     return (arr[(y0 * map.width + x0) * 3 + c] * (1 - fx) + arr[(y0 * map.width + x1) * 3 + c] * fx) * (1 - fy) + (arr[(y1 * map.width + x0) * 3 + c] * (1 - fx) + arr[(y1 * map.width + x1) * 3 + c] * fx) * fy;
   };
+  // the hue of a strongly coloured ambient, as a direction, and how strong it is (0-1)
+  const ambTone = (() => {
+    const m = (ambientHue[0] + ambientHue[1] + ambientHue[2]) / 3, v = [ambientHue[0] - m, ambientHue[1] - m, ambientHue[2] - m], n = Math.hypot(...v);
+    const mx = Math.max(...ambientHue, 1), sat = (mx - Math.min(...ambientHue)) / mx;
+    return n > 4 && sat > 0.3 ? [v[0] / n, v[1] / n, v[2] / n, smooth((sat - 0.3) / 0.15)] : null;
+  })();
   // how the full colour of the ambient differs from its neutralised form, per channel
   const hueBack = gradeOn && albedo && albedo.length === map.width * map.height * 3 ? [ambientHue[0] / Math.max(1, ambient[0]), ambientHue[1] / Math.max(1, ambient[1]), ambientHue[2] / Math.max(1, ambient[2])] : null;
   const img = new Image(W, H);
@@ -1039,6 +1045,10 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const c0 = lit3[i * 3] / amount, c1 = lit3[i * 3 + 1] / amount, c2 = lit3[i * 3 + 2] / amount;
         const mx = Math.max(c0, c1, c2, 1), sat = (mx - Math.min(c0, c1, c2)) / mx;
         white = 0.25 + 0.3 * sat * sat;
+        if (ambTone) {
+          const lm = (c0 + c1 + c2) / 3, lx = c0 - lm, ly = c1 - lm, lz = c2 - lm, ln = Math.hypot(lx, ly, lz);
+          if (ln > 8) white *= 1 - 0.8 * ambTone[3] * smooth(((lx * ambTone[0] + ly * ambTone[1] + lz * ambTone[2]) / ln - 0.6) / 0.3);
+        }
         if (albLum) {
           // A warm lamp on grass: multiplied, orange on green is an acid yellow no lawn turns
           // under a lantern. There more of the light counts as white, and what is added on
@@ -1101,7 +1111,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         // the light's own colour, added: over a cool ambient a warm lamp is amber, not the
         // khaki that multiplying alone gives
         // (less is added on green ground: it is the added orange that makes the acid yellow)
-        const wash = cov * (0.09 + (dayField ? 0.16 * (1 - smooth(dayField[i] / 0.3)) : 0)) * dayHere * (1 - 0.55 * mis);
+        const wash = cov * (0.09 + (dayField ? 0.16 * (1 - smooth(dayField[i] / 0.3)) : 0)) * dayHere * (1 - 0.15 * mis);
         // (on ground of another colour what is added is the light's brightness with little of
         // its hue: orange added to green is the acid yellow no lamp gives a lawn)
         const lg = (lit3[i * 3] + lit3[i * 3 + 1] + lit3[i * 3 + 2]) / (3 * amount);
@@ -1113,7 +1123,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         // more light than the map's own art can show goes to the added picture: the
         // bright heart of a pool, sun on the floor, "intensity" above 1
         // (eased in: a hard start would draw a ring where the bright heart begins)
-        const extra = smooth((amount - 0.45) / 1.1) * 0.24 * dayHere * (1 - 0.55 * mis);
+        const extra = smooth((amount - 0.45) / 1.1) * 0.24 * dayHere * (1 - 0.15 * mis);
         const lg = (lit3[i * 3] + lit3[i * 3 + 1] + lit3[i * 3 + 2]) / (3 * amount);
         const tint = c => { const v = lit3[i * 3 + c] / amount; return v + (lg - v) * 0.9 * mis; };
         over[i * 3] += tint(0) * extra; over[i * 3 + 1] += tint(1) * extra; over[i * 3 + 2] += tint(2) * extra;

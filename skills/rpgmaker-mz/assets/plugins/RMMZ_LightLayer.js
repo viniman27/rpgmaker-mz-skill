@@ -203,6 +203,15 @@
                 sprite._event = event;
                 layer._eventGlows.push(sprite);
                 layer.addChild(sprite);
+                // A steady light is in the multiplied picture and, at its heart, in the added one
+                // too. The moving part of a light gets the same: its pool once more, added on top.
+                if (sprite._live) {
+                    const twin = new Sprite(sprite.bitmap);
+                    twin.blendMode = PIXI.BLEND_MODES.ADD;
+                    sprite._twin = twin;
+                    layer._liveTwins = layer._liveTwins || [];
+                    layer._liveTwins.push(twin);
+                }
             }
         }
         if (meta()["light-player"]) {
@@ -270,6 +279,7 @@
             layer._glowPicture = sprite;
             this._baseSprite.addChild(sprite);
         }
+        for (const twin of layer._liveTwins || []) this._baseSprite.addChild(twin);
         const vignette = Number(meta()["light-vignette"]) || 0;
         if (vignette > 0) {
             const bitmap = new Bitmap(256, 256);
@@ -360,6 +370,13 @@
                     sprite.y = Math.round((sprite._live.y - $gameMap.displayY()) * th);
                     sprite.scale.set((sprite._live.w * tw) / bm.width, (sprite._live.h * th) / bm.height);
                     sprite.alpha = liveState(sprite).alpha;
+                }
+                if (sprite._twin) {
+                    const twin = sprite._twin;
+                    twin.visible = sprite.visible && layer.visible;
+                    twin.x = sprite.x; twin.y = sprite.y;
+                    twin.scale.set(sprite.scale.x, sprite.scale.y);
+                    twin.alpha = sprite.alpha * 0.4 * (layer._level / 255);
                 }
                 continue;
             }

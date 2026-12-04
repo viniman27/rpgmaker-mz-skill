@@ -631,6 +631,25 @@ export function renderMap(project, mapId, opts = {}) {
   }
   // Lights that move (flicker, pulse, blink) are shown fully on in the still picture. As in
   // the game, each one's own pool is added to the light picture, not to the finished map.
+  // (and, as in the game, a share of each moving light's pool is added on top of the finished map)
+  function liveOnTop() {
+    for (const ev of map.events || []) {
+      const live = ev && /<light-live:\s*([^,>]+),([\d.]+),([\d.]+),([\d.]+),([\d.]+)>/.exec(ev.note || "");
+      if (!live) continue;
+      const tagL = /<light:[^>]*?,(flicker|pulse|blink),([\d.]+)>/.exec(ev.note || "");
+      const strength = (tagL ? Math.min(1, Number(tagL[2])) * (tagL[1] === "flicker" ? 0.55 : tagL[1] === "pulse" ? 0.8 : 1) : 0.4) * 0.4;
+      const lrel = `img/parallaxes/${live[1]}.png`, lf = project.path("img", "parallaxes", live[1] + ".png");
+      const pic = (project.pendingImages && project.pendingImages.get(lrel)) || (fs.existsSync(lf) ? readPng(lf) : null);
+      if (!pic) continue;
+      const x0 = Math.round(margin + Number(live[2]) * size), y0 = Math.round(margin + Number(live[3]) * size), w = Math.round(Number(live[4]) * size), h = Math.round(Number(live[5]) * size);
+      for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) {
+        const dx = x0 + xx, dy = y0 + yy;
+        if (dx < 0 || dy < 0 || dx >= img.width || dy >= img.height) continue;
+        const sp = (Math.min(pic.height - 1, Math.floor((yy / h) * pic.height)) * pic.width + Math.min(pic.width - 1, Math.floor((xx / w) * pic.width))) * 4, o = (dy * img.width + dx) * 4;
+        for (let c = 0; c < 3; c++) img.data[o + c] = Math.min(255, img.data[o + c] + pic.data[sp + c] * strength);
+      }
+    }
+  }
   function withLive(light) {
     let out = null;
     for (const ev of map.events || []) {
@@ -723,6 +742,7 @@ export function renderMap(project, mapId, opts = {}) {
   const lightTag = /<lightmap:\s*([^>]+?)\s*>/i.exec(map.note || "");
   if (lightTag && opts.light !== false) {
     if (!upperPic) drawLight();
+    liveOnTop();
     const glowTag = /<lightmap-glow:\s*([^>]+?)\s*>/i.exec(map.note || "");
     if (glowTag) {
       const grel = `img/parallaxes/${glowTag[1]}.png`;
