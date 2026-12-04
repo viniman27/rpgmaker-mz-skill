@@ -626,8 +626,33 @@ export function renderMap(project, mapId, opts = {}) {
     const pending = project.pendingImages && project.pendingImages.get(rel);
     const file = project.path("img", "parallaxes", tag[1] + ".png");
     const light = pending || (fs.existsSync(file) ? readPng(file) : null);
-    if (light) applyLight(img, light, { margin, width: map.width * size, height: map.height * size });
+    if (light) applyLight(img, withLive(light), { margin, width: map.width * size, height: map.height * size });
     else notes.push(`The map's note names a light picture (${rel}) that does not exist.`);
+  }
+  // Lights that move (flicker, pulse, blink) are shown fully on in the still picture. As in
+  // the game, each one's own pool is added to the light picture, not to the finished map.
+  function withLive(light) {
+    let out = null;
+    for (const ev of map.events || []) {
+      const live = ev && /<light-live:\s*([^,>]+),([\d.]+),([\d.]+),([\d.]+),([\d.]+)>/.exec(ev.note || "");
+      if (!live) continue;
+      const tagL = /<light:[^>]*?,(flicker|pulse|blink),([\d.]+)>/.exec(ev.note || "");
+      // a flame is drawn at its average, a pulse near its height, an alarm on
+      const strength = tagL ? Math.min(1, Number(tagL[2])) * (tagL[1] === "flicker" ? 0.55 : tagL[1] === "pulse" ? 0.8 : 1) : 0.4;
+      const lrel = `img/parallaxes/${live[1]}.png`, lf = project.path("img", "parallaxes", live[1] + ".png");
+      const pic = (project.pendingImages && project.pendingImages.get(lrel)) || (fs.existsSync(lf) ? readPng(lf) : null);
+      if (!pic) continue;
+      if (!out) { out = new Image(light.width, light.height); out.data.set(light.data); }
+      const sx = light.width / map.width, sy = light.height / map.height;
+      const x0 = Math.round(Number(live[2]) * sx), y0 = Math.round(Number(live[3]) * sy), w = Math.max(1, Math.round(Number(live[4]) * sx)), h = Math.max(1, Math.round(Number(live[5]) * sy));
+      for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) {
+        const dx = x0 + xx, dy = y0 + yy;
+        if (dx < 0 || dy < 0 || dx >= out.width || dy >= out.height) continue;
+        const sp = (Math.min(pic.height - 1, Math.floor((yy / h) * pic.height)) * pic.width + Math.min(pic.width - 1, Math.floor((xx / w) * pic.width))) * 4, o = (dy * out.width + dx) * 4;
+        for (let c = 0; c < 3; c++) out.data[o + c] = Math.min(255, out.data[o + c] + pic.data[sp + c] * strength);
+      }
+    }
+    return out || light;
   }
   const eventMarks = [];
   let glows = 0;
@@ -704,22 +729,6 @@ export function renderMap(project, mapId, opts = {}) {
       const gfile = project.path("img", "parallaxes", glowTag[1] + ".png");
       const glow = (project.pendingImages && project.pendingImages.get(grel)) || (fs.existsSync(gfile) ? readPng(gfile) : null);
       if (glow) applyGlow(img, glow, { margin, width: map.width * size, height: map.height * size });
-    }
-    for (const ev of map.events || []) {
-      const live = ev && /<light-live:\s*([^,>]+),([\d.]+),([\d.]+),([\d.]+),([\d.]+)>/.exec(ev.note || "");
-      if (!live) continue;
-      const tagL = /<light:[^>]*?,([\d.]+)>/.exec(ev.note || "");
-      const strength = tagL ? Math.min(1, Number(tagL[1])) : 0.5;
-      const rel = `img/parallaxes/${live[1]}.png`, lf = project.path("img", "parallaxes", live[1] + ".png");
-      const pic = (project.pendingImages && project.pendingImages.get(rel)) || (fs.existsSync(lf) ? readPng(lf) : null);
-      if (!pic) continue;
-      const x0 = Math.round(margin + Number(live[2]) * size), y0 = Math.round(margin + Number(live[3]) * size), w = Math.round(Number(live[4]) * size), h = Math.round(Number(live[5]) * size);
-      for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
-        const dx = x0 + x, dy = y0 + y;
-        if (dx < 0 || dy < 0 || dx >= img.width || dy >= img.height) continue;
-        const s = (Math.min(pic.height - 1, Math.floor((y / h) * pic.height)) * pic.width + Math.min(pic.width - 1, Math.floor((x / w) * pic.width))) * 4, o = (dy * img.width + dx) * 4;
-        for (let c = 0; c < 3; c++) img.data[o + c] = Math.min(255, img.data[o + c] + pic.data[s + c] * strength);
-      }
     }
   }
 

@@ -703,7 +703,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
     for (let t = 0; t < map.width * map.height; t++) { if (grid[t] !== 0) continue; const mx = Math.max(albedo[t * 3], albedo[t * 3 + 1], albedo[t * 3 + 2], 1); artSat += (mx - Math.min(albedo[t * 3], albedo[t * 3 + 1], albedo[t * 3 + 2])) / mx; n++; }
     artSat = n ? artSat / n : 0;
   }
-  const grade = spec.grade === false ? 0 : Math.max(0, Math.min(0.2, Number(spec.grade ?? (lum(ambient) < 0.62 ? 0.055 + 0.04 * smooth((artSat - 0.3) / 0.25) : 0))));
+  const grade = spec.grade === false ? 0 : Math.max(0, Math.min(0.2, Number(spec.grade ?? (lum(ambient) < 0.62 ? 0.055 + 0.02 * smooth((artSat - 0.18) / 0.2) : 0))));
   if (grade > 0) {
     const mx = Math.max(...ambientHue, 1), mn = Math.min(...ambientHue);
     // push the hue: what the veil adds is the ambient with its grey taken out
@@ -983,6 +983,10 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       if (L.paneBox) stamp(L.paneBox[0] + L.paneBox[2] / 2, L.paneBox[1] + L.paneBox[3] / 2, 1.2 + Math.max(L.paneBox[2], L.paneBox[3]) / 2);
     }
   }
+  // "fade": how much of its own colour unlit ground loses on a dark map (0 for none)
+  const fade = spec.fade === false ? 0 : Math.max(0, Math.min(0.7, Number(spec.fade ?? 0.44 * smooth((0.62 - lum(ambient)) / 0.2))));
+  // how the full colour of the ambient differs from its neutralised form, per channel
+  const hueBack = gradeOn && albedo && albedo.length === map.width * map.height * 3 ? [ambientHue[0] / Math.max(1, ambient[0]), ambientHue[1] / Math.max(1, ambient[1]), ambientHue[2] / Math.max(1, ambient[2])] : null;
   const img = new Image(W, H);
   const tileLight = new Float32Array(map.width * map.height); // light added per tile, 0..1 and over
   let lit = 0;
@@ -1040,8 +1044,33 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
       if (albLum && shine > 0 && grid[Math.floor(py / res) * map.width + Math.floor(px / res)] !== 1) base *= 1 - 0.1 * smooth((albLum[Math.floor(py / res) * map.width + Math.floor(px / res)] - 190) / 55);
       // light adds to the ambient level; the brightest channel is kept at or under white so colour survives
       const tileIndex = Math.floor(py / res) * map.width + Math.floor(px / res);
-      const amb = ambField ? [ambField[i * 3], ambField[i * 3 + 1], ambField[i * 3 + 2]] : ambient;
+      let amb = ambField ? [ambField[i * 3], ambField[i * 3 + 1], ambField[i * 3 + 2]] : ambient;
+      // In the dark the eye loses colour: unlit grass is not green at night, it is a dark
+      // blue-grey, and its green comes back under a lamp. Two pictures cannot desaturate what
+      // they are laid over, but knowing the colour of the ground they can: each channel that
+      // stands above the ground's own grey is multiplied down to it, each one under it is
+      // made up by the veil. Where light falls (cov) the ground keeps its colour.
+      let fadeAdd = null;
+      if (fade > 0 && albLum) {
+        const tI = Math.floor(py / res) * map.width + Math.floor(px / res), Lg = albLum[tI];
+        const m = [1, 1, 1]; fadeAdd = [0, 0, 0];
+        for (let c = 0; c < 3; c++) {
+          const a = Math.max(4, albedo[tI * 3 + c]);
+          if (a > Lg) m[c] = 1 - fade + (fade * Lg) / a;
+          else { m[c] = 1 - fade; fadeAdd[c] = (amb[c] * fade * Lg) / 255; }
+        }
+        amb = [amb[0] * m[0], amb[1] * m[1], amb[2] * m[2]];
+      }
+      if (hueBack) {
+        // (the ambient was kept near neutral so that grey stone does not turn violet; grass,
+        // sand and earth have a colour of their own and take the full colour of the night)
+        const t3 = (Math.floor(py / res) * map.width + Math.floor(px / res)) * 3;
+        const amx = Math.max(albedo[t3], albedo[t3 + 1], albedo[t3 + 2], 1), aS = (amx - Math.min(albedo[t3], albedo[t3 + 1], albedo[t3 + 2])) / amx;
+        const wv = smooth((aS - 0.18) / 0.3);
+        if (wv > 0) amb = [amb[0] * (1 + (hueBack[0] - 1) * wv), amb[1] * (1 + (hueBack[1] - 1) * wv), amb[2] * (1 + (hueBack[2] - 1) * wv)];
+      }
       const dim = grid[tileIndex] === 2 ? (massLevel ? massLevel[tileIndex] : ceilingLevel) : 1;
+      if (fadeAdd) { const k = (1 - cov) * base * dim; veil[i * 3] += fadeAdd[0] * k; veil[i * 3 + 1] += fadeAdd[1] * k; veil[i * 3 + 2] += fadeAdd[2] * k; hasVeil = true; }
       // a pool does not stop where the paving gets darker: a little more of it there, a little less on the paler ground
       const even = albLum && cov && grid[tileIndex] === 0 && albRef[tileIndex] ? Math.max(0.8, Math.min(1.7, (albRef[tileIndex] / albLum[tileIndex]) ** 0.5)) : 1;
       // in daylight a lamp may only add: it must not grey a bright room

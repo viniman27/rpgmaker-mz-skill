@@ -998,7 +998,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
         if (type === "bottom") lights.push({ x: door.x + (door.width || 1) / 2, y: door.y - 0.08, exact: true, radius: (dl.length ?? 4) + 1, color: dl.color ?? [238, 242, 255], intensity: dl.intensity ?? 0.8, cone: { angle: 270, spread: dl.spread ?? 170 }, source: false, sky: true, rough: 0.05, squash: 1 });
       }
     }
-    for (const key of Object.keys(spec)) if (!["ambient", "lights", "windows", "sun", "shafts", "haze", "dapple", "occlusion", "bounce", "ceiling", "zones", "dark", "exposure", "grade", "doorLight", "mass", "reflect", "albedo", "depth", "glowing", "layered", "vignette", "shimmer", "variable", "player"].includes(key)) throw new RmmzError(`light: unknown key "${key}". Known: ambient, lights, windows, sun, shafts, haze, dapple, zones, ceiling, occlusion, bounce, dark, exposure, vignette, shimmer, variable, player.`);
+    for (const key of Object.keys(spec)) if (!["ambient", "lights", "windows", "sun", "shafts", "haze", "dapple", "occlusion", "bounce", "ceiling", "zones", "dark", "exposure", "grade", "doorLight", "mass", "reflect", "albedo", "depth", "glowing", "layered", "fade", "vignette", "shimmer", "variable", "player"].includes(key)) throw new RmmzError(`light: unknown key "${key}". Known: ambient, lights, windows, sun, shafts, haze, dapple, zones, ceiling, occlusion, bounce, dark, exposure, vignette, shimmer, variable, player.`);
     // a room can have its own ambient level: "ambient" on the room
     const zones = [...(spec.zones || []), ...(bp.rooms || []).filter(r => r.ambient !== undefined).map(r => ({ x: r.x, y: r.y, w: r.w, h: r.h, ambient: r.ambient, name: r.name }))];
     // what stands on the ground besides walls: it throws a shadow in the sun (solid) and
@@ -1141,7 +1141,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
       notes.push(`light: the player carries a light of ${p.radius} tile(s)${p.switch !== undefined ? " while that switch is ON" : ""}; it shows in the game, not in the static render.`);
     }
     lightInfo = { name, lights: baked.lights, litShare: baked.litShare, variable, level: baked.floorLevel ?? baked.ambientLevel, level0: (baked.floorLevel ?? baked.ambientLevel) / Math.max(0.5, Number(spec.exposure && spec.exposure.ambient) || 1),
-      chosenDark: typeof spec.ambient === "string" && ["dark", "horror", "blackout"].includes(spec.ambient),
+      chosenDark: [spec.ambient, ...(bp.rooms || []).map(r => r && r.ambient)].some(a => typeof a === "string" && ["dark", "horror", "blackout", "red_alert"].includes(a)),
       sources: baked.sources.map((src, k) => ({ ...src, what: (lights[k] && lights[k].kind ? lights[k].kind + (lights[k].source === false ? " (spill)" : "") : `lights[${k}]`) })) };
     // per room: how dark it is and how much of it is lit
     const roomLines = baked.zones.map((z, k) => {
@@ -1154,7 +1154,7 @@ export function buildBlueprint(project, bp, { baseDir = ".", state = null } = {}
     notes.push(`light: baked into img/parallaxes/${name}.png, ambient [${baked.ambient.map(Math.round).join(",")}] (${Math.round(baked.ambientLevel * 100)}% of daylight)${baked.lights ? `, ${baked.lights} source(s) lighting ${Math.round(baked.litShare * 100)}% of the open area` : ""}${effects.length ? ", " + effects.join(", ") : ""}.${variable ? ` Strength follows variable #${variable} (0-255).` : ""}`);
     if (!lights.length && !windows.length && !spec.shafts && !spec.sun && !spec.dapple) warnings.push("light: no sources, so the map is only darkened evenly. Add \"lights\" or put \"light\" on lamp decorations.");
     else {
-      const review = lightReview(map, baked, tileset, { lowered: !!(spec.exposure && typeof spec.exposure === "object" && spec.exposure.ambient < 1), entry: Array.isArray(bp.entry) ? bp.entry : null, dark: spec.dark, exits: bp.exits, chosenDark: typeof spec.ambient === "string" && ["dark", "horror", "blackout"].includes(spec.ambient), rooms: zones.length > 0 });
+      const review = lightReview(map, baked, tileset, { lowered: !!(spec.exposure && typeof spec.exposure === "object" && spec.exposure.ambient < 1), entry: Array.isArray(bp.entry) ? bp.entry : null, dark: spec.dark, exits: bp.exits, chosenDark: [spec.ambient, ...(bp.rooms || []).map(r => r && r.ambient)].some(a => typeof a === "string" && ["dark", "horror", "blackout", "red_alert"].includes(a)), rooms: zones.length > 0 });
       for (const w of review.warnings) warnings.push(w);
       for (const n of review.notes) notes.push(n);
     }
