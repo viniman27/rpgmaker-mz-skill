@@ -1164,8 +1164,8 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         R = (R * 255) / m; G = (G * 255) / m; B = (B * 255) / m;
       }
       let warmGround = 0.5;
-      if (cast && cast[i] > 0 && albLum) warmGround = smooth((between(albedo, px, py, 0) - between(albedo, px, py, 2) - 12) / 55);
-      if (cast && cast[i] > 0) { const c = castStrength * cast[i]; R *= 1 - c * (1 - 0.04 * warmGround); G *= 1 - c * (0.88 + 0.07 * warmGround); B *= 1 - c * (0.48 + 0.32 * warmGround); } // shade leans blue-violet, as open shade under a sky does
+      if (cast && cast[i] > 0 && albLum) { const a0 = between(albedo, px, py, 0), a1 = between(albedo, px, py, 1), a2 = between(albedo, px, py, 2); warmGround = smooth((a0 - a1 + 10) / 40) * smooth((a0 - a2 - 12) / 55); }
+      if (cast && cast[i] > 0) { const c = castStrength * cast[i]; R *= 1 - c * (1 - 0.04 * warmGround); G *= 1 - c * (0.88 + 0.07 * warmGround); B *= 1 - c * (0.64 + 0.16 * warmGround); } // shade leans blue-violet, as open shade under a sky does
       // Daylight has to be brighter than the art in the sun and darker in the shade, or the
       // map stays as flat as its tiles. The sunlit part gets a warm lift, a little uneven
       // (thin cloud, haze), and none of it falls in the cast shadows.
@@ -1177,7 +1177,7 @@ export function bakeLight(map, spec, { tileSize = 48, block = null, solid = null
         const add = shine * lit * (1 - 0.8 * pale);
         for (let c = 0; c < 3; c++) over[i * 3 + c] += shineColor[c] * add * roomFor(px, py, c, c === 0 ? R : c === 1 ? G : B);
         // the shade is lit by the sky: a little blue-violet light, where the sun gives none
-        const sky = cast ? cast[i] * castStrength * (0.2 - 0.09 * warmGround) : 0;
+        const sky = cast ? cast[i] * castStrength * (0.15 - 0.05 * warmGround) : 0;
         if (sky > 0) { over[i * 3] += 96 * sky; over[i * 3 + 1] += 112 * sky; over[i * 3 + 2] += 255 * sky; }
         hasOver = true;
       }
